@@ -969,7 +969,6 @@ class MapLook(private val context: Context, private val navigationView: Navigati
         needsChoice: Boolean,
         distanceToTurn: Double?,
         distanceIntoStep: Double,
-        speed: Double,
         location: Location?,
         ahead: List<Point>,
     ) {
@@ -986,7 +985,7 @@ class MapLook(private val context: Context, private val navigationView: Navigati
             val wasTopDown = turnView.topDown
             turnView = TurnView.next(
                 turnView, stepKey, choice, distanceToTurn,
-                if (doorEnabled) Double.POSITIVE_INFINITY else distanceIntoStep, speed,
+                if (doorEnabled) Double.POSITIVE_INFINITY else distanceIntoStep,
             )
             if (turnView.topDown != wasTopDown) wakeMap()
 

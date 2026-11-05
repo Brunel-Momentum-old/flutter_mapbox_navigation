@@ -5,8 +5,8 @@ import Foundation
 ///
 /// A tilted camera sees a long way ahead for its zoom, and a junction
 /// seen at a slant is hard to place: which of two side streets, how far
-/// off. So a few seconds before a turn, a fork, a ramp or a roundabout
-/// the camera eases to straight down, heading still up, with the driver
+/// off. So 300 m before a turn, a fork, a ramp or a roundabout the
+/// camera eases to straight down, heading still up, with the driver
 /// and the turn both on screen; it stays there through the turn and
 /// eases back once past it.
 ///
@@ -14,15 +14,12 @@ import Foundation
 /// (`tool/check_turn_view.sh`). Android has the same numbers and the
 /// same rules in `TurnView.kt`; change them together.
 enum TurnView {
-    /// The view comes up this many seconds of driving before the turn...
-    static let leadSeconds = 15.0
-    /// ...but never later than this many metres out (crawling in traffic),
-    static let minTriggerMetres = 120.0
-    /// and never earlier than this (a motorway at speed).
-    static let maxTriggerMetres = 600.0
-    /// Once up for a turn it stays up for that turn whatever the speed
-    /// does, unless the turn is this much further off than when it came
-    /// up (a new route).
+    /// The view comes up this many metres of road before the turn,
+    /// whatever the speed (founder, 2026-11-04: by distance, not by time —
+    /// it came up 15 s out, 120 to 600 m).
+    static let triggerMetres = 300.0
+    /// Once up for a turn it stays up for that turn, unless the turn is
+    /// this much further off than when it came up (a new route).
     static let releaseSlackMetres = 60.0
     /// How far past the turn the view is held before easing back.
     static let holdAfterMetres = 40.0
@@ -36,7 +33,8 @@ enum TurnView {
     /// on a phone. Closer, and a van crawling up to a junction sees only
     /// the junction.
     static let maxZoom = 17.5
-    /// As far out as it goes, for a turn 600 m off.
+    /// As far out as it goes. A turn 300 m off fits closer than this; it
+    /// is the floor for a wide turn on a narrow screen.
     static let minZoom = 14.5
     /// The share of the clear map the driver and the turn are fitted to.
     static let frameFill = 0.8
@@ -73,12 +71,6 @@ enum TurnView {
         }
     }
 
-    /// How far before a turn the view comes up, at `speed` metres a second.
-    static func triggerMetres(speed: Double) -> Double {
-        let pace = speed.isFinite ? max(0, speed) : 0
-        return min(maxTriggerMetres, max(minTriggerMetres, pace * leadSeconds))
-    }
-
     /// The view for this tick, from the view of the last one.
     ///
     /// `stepKey` names the step being driven; `distanceToManeuver` is
@@ -89,15 +81,14 @@ enum TurnView {
                      stepKey: Int,
                      needsChoice: Bool,
                      distanceToManeuver: Double?,
-                     distanceIntoStep: Double,
-                     speed: Double) -> State {
+                     distanceIntoStep: Double) -> State {
         if needsChoice, let distance = distanceToManeuver, distance.isFinite {
-            // Up for this turn already: braking for it must not take the
-            // view away, and nor must a fix that jumps back a few metres.
+            // Up for this turn already: a fix that jumps back a few metres
+            // must not take the view away.
             if state.topDown, state.stepKey == stepKey, distance <= state.latchMetres + releaseSlackMetres {
                 return state
             }
-            if distance <= triggerMetres(speed: speed) {
+            if distance <= triggerMetres {
                 return State(topDown: true, stepKey: stepKey, latchMetres: distance)
             }
         }

@@ -1276,7 +1276,6 @@ open class TurnByTurn(
             distanceToTurn = step?.distanceRemaining?.toDouble(),
             distanceIntoStep = if (guiding) step?.distanceTraveled?.toDouble() ?: Double.POSITIVE_INFINITY
             else Double.POSITIVE_INFINITY,
-            speed = this.lastLocation?.takeIf { it.hasSpeed() }?.speed?.toDouble() ?: 0.0,
             location = this.lastLocation,
             ahead = ahead,
         )

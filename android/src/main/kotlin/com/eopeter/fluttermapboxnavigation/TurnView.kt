@@ -13,8 +13,8 @@ import kotlin.math.min
  *
  * A tilted camera sees a long way ahead for its zoom, and a junction
  * seen at a slant is hard to place: which of two side streets, how far
- * off. So a few seconds before a turn, a fork, a ramp or a roundabout
- * the camera eases to straight down, heading still up, with the driver
+ * off. So 300 m before a turn, a fork, a ramp or a roundabout the camera
+ * eases to straight down, heading still up, with the driver
  * and the turn both on screen; it stays there through the turn and eases
  * back once past it.
  *
@@ -23,19 +23,16 @@ import kotlin.math.min
  * (`tool/check_turn_view.sh`); change them together.
  */
 object TurnView {
-    /** The view comes up this many seconds of driving before the turn... */
-    const val LEAD_SECONDS = 15.0
-
-    /** ...but never later than this many metres out (crawling in traffic), */
-    const val MIN_TRIGGER_METRES = 120.0
-
-    /** and never earlier than this (a motorway at speed). */
-    const val MAX_TRIGGER_METRES = 600.0
+    /**
+     * The view comes up this many metres of road before the turn,
+     * whatever the speed (founder, 2026-11-04: by distance, not by time —
+     * it came up 15 s out, 120 to 600 m).
+     */
+    const val TRIGGER_METRES = 300.0
 
     /**
-     * Once up for a turn it stays up for that turn whatever the speed
-     * does, unless the turn is this much further off than when it came
-     * up (a new route).
+     * Once up for a turn it stays up for that turn, unless the turn is
+     * this much further off than when it came up (a new route).
      */
     const val RELEASE_SLACK_METRES = 60.0
 
@@ -58,7 +55,10 @@ object TurnView {
      */
     const val MAX_ZOOM = 17.5
 
-    /** As far out as it goes, for a turn 600 m off. */
+    /**
+     * As far out as it goes. A turn 300 m off fits closer than this; it
+     * is the floor for a wide turn on a narrow screen.
+     */
     const val MIN_ZOOM = 14.5
 
     /** The share of the clear map the driver and the turn are fitted to. */
@@ -101,12 +101,6 @@ object TurnView {
         else -> (modifier ?: "") in TURNING
     }
 
-    /** How far before a turn the view comes up, at [speed] metres a second. */
-    fun triggerMetres(speed: Double): Double {
-        val pace = if (speed.isFinite()) max(0.0, speed) else 0.0
-        return min(MAX_TRIGGER_METRES, max(MIN_TRIGGER_METRES, pace * LEAD_SECONDS))
-    }
-
     /**
      * The view for this tick, from the view of the last one.
      *
@@ -121,17 +115,16 @@ object TurnView {
         needsChoice: Boolean,
         distanceToManeuver: Double?,
         distanceIntoStep: Double,
-        speed: Double,
     ): State {
         if (needsChoice && distanceToManeuver != null && distanceToManeuver.isFinite()) {
-            // Up for this turn already: braking for it must not take the
-            // view away, and nor must a fix that jumps back a few metres.
+            // Up for this turn already: a fix that jumps back a few metres
+            // must not take the view away.
             if (state.topDown && state.stepKey == stepKey &&
                 distanceToManeuver <= state.latchMetres + RELEASE_SLACK_METRES
             ) {
                 return state
             }
-            if (distanceToManeuver <= triggerMetres(speed)) {
+            if (distanceToManeuver <= TRIGGER_METRES) {
                 return State(topDown = true, stepKey = stepKey, latchMetres = distanceToManeuver)
             }
         }

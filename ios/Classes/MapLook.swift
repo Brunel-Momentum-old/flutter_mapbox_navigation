@@ -375,8 +375,7 @@ extension NavigationFactory {
                                   stepKey: progress.legIndex * 10_000 + leg.stepIndex,
                                   needsChoice: choice,
                                   distanceToManeuver: stepProgress.distanceRemaining,
-                                  distanceIntoStep: guiding ? stepProgress.distanceTraveled : .infinity,
-                                  speed: _lastKnownLocation?.speed ?? 0)
+                                  distanceIntoStep: guiding ? stepProgress.distanceTraveled : .infinity)
         if _turnView.topDown != wasTopDown {
             navTrace("turn view \(_turnView.topDown ? "up" : "down") toManeuver=\(Int(stepProgress.distanceRemaining)) speed=\(String(format: "%.1f", _lastKnownLocation?.speed ?? 0))")
             wakeMap()
