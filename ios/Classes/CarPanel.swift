@@ -101,7 +101,7 @@ enum CarManeuvers {
     static func make(_ turn: CarTurn, estimate: CPTravelEstimates) -> [CPManeuver] {
         let first = CPManeuver()
         first.instructionVariants = turn.texts
-        first.symbolSet = turn.symbol?.maneuverImageSet(side: turn.side)
+        turn.symbol.map { draw($0, side: turn.side, on: first) }
         first.initialTravelEstimates = estimate
         if let lanes = turn.lanes {
             colourLanes()
@@ -116,7 +116,7 @@ enum CarManeuvers {
         }
         if let then = turn.then {
             let second = CPManeuver()
-            second.symbolSet = then.symbol.maneuverImageSet(side: turn.side)
+            draw(then.symbol, side: turn.side, on: second)
             second.instructionVariants = [then.text]
             return [first, second]
         }
@@ -125,15 +125,46 @@ enum CarManeuvers {
 
     static func isLanes(_ maneuver: CPManeuver) -> Bool { maneuver.userInfo is Lanes }
 
+    /// White by day too: the card is always dark, and the SDK's own set has
+    /// a black one that the car may choose. A banner is light by day.
+    private static func draw(_ turn: VisualInstruction, side: DrivingSide, on maneuver: CPManeuver) {
+        let white = picture(turn, side: side, ink: .white)
+        maneuver.symbolSet = CPImageSet(lightContentImage: white, darkContentImage: white)
+        let banner = UIImageAsset()
+        banner.register(picture(turn, side: side, ink: .black), with: UITraitCollection(userInterfaceStyle: .light))
+        banner.register(white, with: UITraitCollection(userInterfaceStyle: .dark))
+        maneuver.notificationSymbolImage = banner.image(with: UITraitCollection(userInterfaceStyle: .dark))
+    }
+
+    private static func picture(_ turn: VisualInstruction, side: DrivingSide, ink: UIColor) -> UIImage {
+        let view = ManeuverView()
+        view.frame = CGRect(x: 0, y: 0, width: 30, height: 30)
+        view.backgroundColor = .clear
+        view.primaryColor = ink
+        view.drivingSide = side
+        view.visualInstruction = turn
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 3
+        let canvas = UIGraphicsImageRenderer(size: CGSize(width: 30, height: 30), format: format)
+        let drawn = canvas.image { view.layer.render(in: $0.cgContext) }
+        // Lefts are drawn as rights, and the view then mirrors itself.
+        guard view.transform.a < 0 else { return drawn }
+        return canvas.image {
+            $0.cgContext.translateBy(x: 30, y: 0)
+            $0.cgContext.scaleBy(x: -1, y: 1)
+            drawn.draw(at: .zero)
+        }
+    }
+
     /// The SDK reads these from the car's appearance, where only its own car
     /// screens, not used here, put them. Nothing on the phone reads them.
     private static func colourLanes() {
-        for (style, ink) in [(UIUserInterfaceStyle.light, UIColor.black), (.dark, .white)] {
+        for style in [UIUserInterfaceStyle.light, .dark] {
             let look = LaneView.appearance(for: UITraitCollection(traitsFrom: [
                 UITraitCollection(userInterfaceIdiom: .carPlay), UITraitCollection(userInterfaceStyle: style),
             ]))
-            look.primaryColor = ink
-            look.secondaryColor = ink.withAlphaComponent(0.4)
+            look.primaryColor = .white
+            look.secondaryColor = UIColor.white.withAlphaComponent(0.4)
         }
     }
 }

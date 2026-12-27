@@ -70,7 +70,9 @@ public final class CarDriving: NSObject {
     private var car: CPSessionConfiguration?
 
     private var rule = CarSessionRule()
-    private var client: TripClientService?
+    /// The trip owns it. Held here it would keep a replaced trip's service
+    /// alive until after the next one is made, and the two share settings.
+    private weak var client: TripClientService?
     private var tripId: UUID?
     private var joinedAt = Date()
     private var gps = CarGps()
@@ -317,7 +319,15 @@ public final class CarDriving: NSObject {
 
     /// From the phone too.
     @objc private func settingsChanged() {
-        if Thread.isMainThread { refresh() } else { DispatchQueue.main.async { self.refresh() } }
+        if Thread.isMainThread { showMuted() } else { DispatchQueue.main.async { self.showMuted() } }
+    }
+
+    /// No more than that: a trip's new voice sends this too, in the middle
+    /// of the change from one trip to the next.
+    private func showMuted() {
+        guard isConnected else { return }
+        state.muted = NavigationSettings.shared.voiceMuted
+        drawButtons()
     }
 
     // MARK: For the host's `CPMapTemplateDelegate`
