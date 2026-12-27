@@ -164,7 +164,7 @@ public final class TripSession {
         // after the next one is made resets the re-route settings the SDK
         // keeps for both.
         autoreleasepool {
-            if let own = ownTripPage, ownTripService != nil { own.tripTakenOver(byPage: false) }
+            if let own = ownTripPage, ownTripService != nil { own.tripTakenOver() }
             stopTrip { $0.leaveTrip() }
         }
 
@@ -273,8 +273,10 @@ public final class TripSession {
     /// Called before a page makes a service of its own.
     func pageWillStartTrip(_ page: NavigationFactory) {
         // The pool for the reason in `begin`.
-        autoreleasepool { end() }
-        if let other = ownTripPage, other !== page, ownTripService != nil { other.tripTakenOver(byPage: true) }
+        autoreleasepool {
+            end()
+            if let other = ownTripPage, other !== page, ownTripService != nil { other.tripTakenOver() }
+        }
     }
 
     func pageDidStartTrip(_ service: NavigationService, page: NavigationFactory) {

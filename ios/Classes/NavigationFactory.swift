@@ -489,11 +489,11 @@ public class NavigationFactory : NSObject, FlutterStreamHandler
         _frameTrace?.stopWatching("nav")
     }
 
-    /// Another trip is taking this page's place; there is only ever one.
-    /// Another page's start says nothing, as a second start on the same
-    /// page never has. A shared trip can begin with this page on screen,
-    /// so then its host is told.
-    func tripTakenOver(byPage: Bool) {
+    /// A trip that is not this page's is taking its place; there is only
+    /// ever one. The host is told, or it would keep the page up over a map
+    /// that has stopped. A second start on the same page does not come
+    /// here and says nothing, as before.
+    func tripTakenOver() {
         endNavigation(result: nil)
     }
 

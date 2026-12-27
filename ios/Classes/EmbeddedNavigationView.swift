@@ -546,14 +546,6 @@ public class FlutterMapboxNavigationView : NavigationFactory, FlutterPlatformVie
         result?(true)
     }
 
-    override func tripTakenOver(byPage: Bool) {
-        if byPage {
-            tearDownEmbeddedNavigation()
-        } else {
-            super.tripTakenOver(byPage: byPage)
-        }
-    }
-
     func constraintsWithPaddingBetween(holderView: UIView, topView: UIView, padding: CGFloat) {
         guard holderView.subviews.contains(topView) else {
             return
