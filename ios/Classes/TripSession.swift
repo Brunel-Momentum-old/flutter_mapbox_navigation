@@ -158,10 +158,15 @@ public final class TripSession {
     }
 
     private func begin(_ request: TripRequest, response: RouteResponse, options: NavigationRouteOptions) {
-        if let own = ownTripPage, ownTripService != nil { own.tripTakenOver(byPage: false) }
         // The page stays on screen and moves over to the new trip.
         let shownOn = page
-        stopTrip { $0.leaveTrip() }
+        // Freed now and not at the end of this turn: a service that goes
+        // after the next one is made resets the re-route settings the SDK
+        // keeps for both.
+        autoreleasepool {
+            if let own = ownTripPage, ownTripService != nil { own.tripTakenOver(byPage: false) }
+            stopTrip { $0.leaveTrip() }
+        }
 
         let next = SharedTrip(request: request, response: response, options: options)
         trip = next
@@ -267,7 +272,8 @@ public final class TripSession {
 
     /// Called before a page makes a service of its own.
     func pageWillStartTrip(_ page: NavigationFactory) {
-        end()
+        // The pool for the reason in `begin`.
+        autoreleasepool { end() }
         if let other = ownTripPage, other !== page, ownTripService != nil { other.tripTakenOver(byPage: true) }
     }
 
