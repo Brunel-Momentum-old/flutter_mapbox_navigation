@@ -37,6 +37,19 @@ enum MapPower {
     /// it with the driver stopped: the sheet moved, the door view came
     /// up, the driver touched it.
     static let awakeFor: TimeInterval = 3
+
+    /// See `quietMapLocation(of:)`.
+    static func quietLocation(of map: NavigationMapView) {
+        guard case .courseView? = map.userLocationStyle, let location = map.mapView.location else { return }
+        if location.options.puckType != nil { location.options.puckType = nil }
+        for consumer in location.consumers.allObjects {
+            location.removeLocationConsumer(consumer: consumer)
+        }
+    }
+
+    static func setRate(_ rate: Int, on map: MapView) {
+        if map.preferredFramesPerSecond != rate { map.preferredFramesPerSecond = rate }
+    }
 }
 
 extension NavigationFactory {
@@ -88,15 +101,11 @@ extension NavigationFactory {
     /// With nothing listening, the map's own location manager and compass
     /// stop too.
     func quietMapLocation(of map: NavigationMapView) {
-        guard case .courseView? = map.userLocationStyle, let location = map.mapView.location else { return }
-        if location.options.puckType != nil { location.options.puckType = nil }
-        for consumer in location.consumers.allObjects {
-            location.removeLocationConsumer(consumer: consumer)
-        }
+        MapPower.quietLocation(of: map)
     }
 
     func setRate(_ rate: Int, on map: MapView) {
-        if map.preferredFramesPerSecond != rate { map.preferredFramesPerSecond = rate }
+        MapPower.setRate(rate, on: map)
     }
 }
 

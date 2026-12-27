@@ -69,6 +69,9 @@ public final class TripSession {
     /// The route in use now, after any re-route.
     public var indexedRouteResponse: IndexedRouteResponse? { trip?.service.indexedRouteResponse }
 
+    /// What is known about the running trip, for the car.
+    var guidance: TripGuidance? { trip?.guidance }
+
     /// The one voice of the trip.
     public var voiceController: RouteVoiceController? { trip?.voice }
 

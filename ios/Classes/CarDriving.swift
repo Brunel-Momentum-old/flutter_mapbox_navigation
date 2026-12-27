@@ -1,0 +1,389 @@
+import CarPlay
+import CoreLocation
+import MapboxCoreNavigation
+import MapboxDirections
+import MapboxNavigation
+import UIKit
+
+/// What the car shows and does while driving: the map under Apple's
+/// templates and, during a trip, Apple's guidance panel.
+///
+/// The host hands over its window and map template when the car connects,
+/// and takes them back when it goes. In between this follows
+/// `TripSession.shared` by itself, whoever starts or ends the trip, and
+/// joins one that is already running.
+///
+/// It never makes a trip, a position or a voice of its own. The voice is
+/// the shared trip's (`TripSession.voiceController`), the same with or
+/// without a car.
+///
+/// The host keeps the template's `mapDelegate`, its buttons beside the
+/// title, its trip preview and its alerts. This sets the round map buttons,
+/// the guidance panel and the panel's colours, and nothing else.
+@available(iOS 14.0, *)
+@MainActor
+public final class CarDriving: NSObject {
+    public static let shared = CarDriving()
+
+    public struct State: Equatable {
+        public enum Phase: String {
+            case noTrip
+            /// A route is being worked out, with no trip running yet.
+            case starting
+            case driving
+            /// At the stop, with the trip not ended yet. The guidance panel
+            /// has gone.
+            case arrived
+        }
+
+        public internal(set) var phase = Phase.noTrip
+        /// `MapBoxTrip`'s own ids for the trip's destination.
+        public internal(set) var destinationId: String?
+        /// No real fix for 15 s. The panel says so.
+        public internal(set) var gpsLost = false
+        public internal(set) var rerouting = false
+        public internal(set) var offRoute = false
+        /// Set while a faster way is on offer. The host asks the driver, and
+        /// answers with `TripSession.shared.acceptFasterRoute` or
+        /// `declineFasterRoute`.
+        public internal(set) var fasterRouteSavingSeconds: TimeInterval?
+        public internal(set) var muted = false
+    }
+
+    public private(set) var state = State() {
+        didSet { if state != oldValue { onStateChange?(state) } }
+    }
+
+    /// On the main thread, whenever `state` changes.
+    public var onStateChange: ((State) -> Void)?
+    /// The driver turned the voice on or off in the car, for a host that
+    /// keeps that choice itself. It is already done when this is called.
+    public var onMuteTapped: ((_ muted: Bool) -> Void)?
+
+    public var isConnected: Bool { map != nil }
+
+    private weak var window: UIWindow?
+    private weak var template: CPMapTemplate?
+    private var map: CarMapViewController?
+    private var panel: CarGuidancePanel?
+    private var idle: CarIdleLocation?
+    private var car: CPSessionConfiguration?
+
+    private var rule = CarSessionRule()
+    private var client: TripClientService?
+    private var tripId: UUID?
+    private var joinedAt = Date()
+    private var gps = CarGps()
+    private var arrived = false
+    private var clock: Timer?
+    private var buttonsShown: Buttons?
+
+    /// Replaced in tests, where there is no car to draw on.
+    var makePanel: (CPMapTemplate) -> CarGuidancePanel = { CarPlayPanel($0) }
+
+    override init() { super.init() }
+
+    // MARK: The car
+
+    /// Call when the car has connected and the map template is, or is about
+    /// to be, the root. Again with another template when the root is
+    /// replaced; the same pair again does nothing.
+    public func connect(window: UIWindow, mapTemplate: CPMapTemplate) {
+        if isConnected, self.window === window {
+            guard template !== mapTemplate else { return }
+            carry(rule.disconnect())
+            template?.mapButtons = []
+        } else {
+            disconnect()
+            TripSession.prepareSDK()
+            addMap(to: window)
+            let center = NotificationCenter.default
+            center.addObserver(self, selector: #selector(tripChanged), name: TripSession.didChangeNotification, object: nil)
+            center.addObserver(self, selector: #selector(settingsChanged), name: .navigationSettingsDidChange, object: nil)
+        }
+        template = mapTemplate
+        panel = makePanel(mapTemplate)
+        buttonsShown = nil
+        // The dark card of the drawings, by day and by night.
+        mapTemplate.guidanceBackgroundColor = HostMapColor.tip
+        applyNight()
+        follow()
+    }
+
+    /// Call when the car has gone, or the root is no longer a map. The trip
+    /// carries on. Nothing of the car is held after this.
+    public func disconnect() {
+        guard isConnected else { return }
+        NotificationCenter.default.removeObserver(self)
+        carry(rule.disconnect())
+        letGoOfTrip()
+        idle?.set(on: false)
+        idle = nil
+        template?.mapButtons = []
+        template = nil
+        panel = nil
+        car = nil
+        buttonsShown = nil
+        if let map = map {
+            map.willMove(toParent: nil)
+            map.view.removeFromSuperview()
+            map.removeFromParent()
+        }
+        map = nil
+        window = nil
+        state = State()
+    }
+
+    private func addMap(to window: UIWindow) {
+        self.window = window
+        let car = CPSessionConfiguration(delegate: self)
+        self.car = car
+        let map = CarMapViewController(night: Self.isNight(car.contentStyle, window))
+        self.map = map
+        // The host's own empty base, or one for a window without.
+        let base = window.rootViewController ?? UIViewController()
+        if window.rootViewController == nil { window.rootViewController = base }
+        base.addChild(map)
+        map.view.frame = base.view.bounds
+        map.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        base.view.addSubview(map.view)
+        map.didMove(toParent: base)
+        idle = CarIdleLocation { [weak map] in map?.showIdle(at: $0) }
+    }
+
+    private static func isNight(_ style: CPContentStyle, _ window: UIWindow) -> Bool {
+        if style.contains(.dark) { return true }
+        if style.contains(.light) { return false }
+        return window.traitCollection.userInterfaceStyle == .dark
+    }
+
+    private func applyNight() {
+        guard let car = car, let window = window else { return }
+        let night = Self.isNight(car.contentStyle, window)
+        map?.setNight(night)
+        template?.tripEstimateStyle = night ? .dark : .light
+    }
+
+    // MARK: The trip
+
+    @objc private func tripChanged() { follow() }
+
+    /// Brings the car in step with the shared trip.
+    private func follow() {
+        guard let map = map else { return }
+        let session = TripSession.shared
+        if session.tripId != tripId {
+            letGoOfTrip()
+            if let id = session.tripId, let client = session.attachClient() as? TripClientService {
+                tripId = id
+                self.client = client
+                client.delegate = self
+                joinedAt = Date()
+                idle?.set(on: false)
+                map.beginTrip(client.routeProgress, at: session.guidance?.lastKnownLocation,
+                              stop: session.request?.waypoints.last?.coordinate)
+                // A lost signal brings no ticks to notice it by.
+                let clock = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.refresh() }
+                }
+                RunLoop.main.add(clock, forMode: .common)
+                self.clock = clock
+            }
+        }
+        if client == nil { idle?.set(on: true) }
+        refresh()
+    }
+
+    private func letGoOfTrip() {
+        clock?.invalidate()
+        clock = nil
+        if let client = client {
+            client.delegate = nil
+            TripSession.shared.detachClient(client)
+        }
+        client = nil
+        tripId = nil
+        gps = CarGps()
+        arrived = false
+        map?.endTrip()
+    }
+
+    /// Draws the panel, the buttons and `state` from the trip as it is now.
+    private func refresh() {
+        guard isConnected else { return }
+        let session = TripSession.shared
+        let progress = client?.routeProgress
+        if let progress = progress {
+            arrived = progress.isFinalLeg && progress.currentLegProgress.userHasArrivedAtWaypoint
+        }
+        carry(rule.update(trip: tripId, arrived: arrived, failed: session.state == .failed))
+
+        var now = State()
+        now.muted = NavigationSettings.shared.voiceMuted
+        now.destinationId = session.destinationId
+        if let progress = progress, let guidance = session.guidance, let router = client?.router {
+            gps.update(age: Date().timeIntervalSince(guidance.lastRawFixAt ?? joinedAt))
+            now.phase = arrived ? .arrived : .driving
+            now.gpsLost = gps.lost
+            now.rerouting = guidance.rerouting
+            now.offRoute = guidance.offRoute
+            if !arrived, !gps.lost, !now.rerouting, !now.offRoute, let faster = guidance.fasterAlternative(in: router) {
+                now.fasterRouteSavingSeconds = -faster.expectedTravelTimeDelta
+            }
+            if !arrived { drawPanel(progress, now, settling: guidance.navigatorBehind) }
+        } else if session.state == .building {
+            now.phase = .starting
+        } else {
+            now.destinationId = nil
+        }
+        state = now
+        drawButtons()
+    }
+
+    private func drawPanel(_ progress: RouteProgress, _ now: State, settling: Bool) {
+        let metric = TripSession.shared.request?.units != "imperial"
+        let turn = CarTurn(progress)
+        let card = CarCard.now(gpsLost: now.gpsLost, settling: settling, rerouting: now.rerouting,
+                               offRoute: now.offRoute, hasTurn: turn != nil)
+        let step = progress.currentLegProgress.currentStepProgress
+        let known = card == .turn
+        panel?.show(card, turn: turn,
+                    toTurn: known ? CarEstimate(metres: step.distanceRemaining, seconds: step.durationRemaining, metric: metric) : .unknown,
+                    toStop: known ? CarEstimate(metres: progress.distanceRemaining, seconds: progress.durationRemaining, metric: metric) : .unknown)
+    }
+
+    private func carry(_ steps: [CarSessionRule.Step]) {
+        for step in steps {
+            switch step {
+            case .start:
+                guard let request = TripSession.shared.request, let stop = request.waypoints.last else { continue }
+                panel?.start(to: stop.coordinate, name: request.destinationName)
+            case .finish: panel?.end(cancelled: false)
+            case .cancel: panel?.end(cancelled: true)
+            }
+        }
+    }
+
+    // MARK: Round buttons on the map
+
+    private struct Buttons: Equatable {
+        var muted: Bool
+        /// The map is not where it goes by itself: the way back is shown.
+        var away: Bool
+        var zoom: Bool
+    }
+
+    private func drawButtons() {
+        guard let template = template, let map = map else { return }
+        guard state.phase == .driving || state.phase == .arrived else {
+            buttonsShown = nil
+            if !template.mapButtons.isEmpty { template.mapButtons = [] }
+            return
+        }
+        let wanted = Buttons(muted: state.muted, away: map.camera == .overview || map.isZoomHeld,
+                             zoom: map.camera == .following)
+        guard wanted != buttonsShown else { return }
+        buttonsShown = wanted
+        var buttons = [
+            button(wanted.muted ? "speaker.slash.fill" : "speaker.wave.2.fill") { $0.toggleMute() },
+            wanted.away
+                ? button("location.north.fill") { $0.map?.recentre() }
+                : button("arrow.up.left.and.arrow.down.right") { $0.map?.showOverview() },
+        ]
+        if wanted.zoom {
+            buttons.append(button("plus") { $0.map?.zoom(by: 1) })
+            buttons.append(button("minus") { $0.map?.zoom(by: -1) })
+        }
+        template.mapButtons = buttons
+    }
+
+    private func button(_ symbol: String, _ action: @escaping @MainActor (CarDriving) -> Void) -> CPMapButton {
+        let button = CPMapButton { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self = self else { return }
+                action(self)
+                self.drawButtons()
+            }
+        }
+        button.image = UIImage(systemName: symbol)
+        return button
+    }
+
+    private func toggleMute() {
+        let muted = !NavigationSettings.shared.voiceMuted
+        NavigationSettings.shared.voiceMuted = muted
+        onMuteTapped?(muted)
+    }
+
+    /// From the phone too.
+    @objc private func settingsChanged() {
+        if Thread.isMainThread { refresh() } else { DispatchQueue.main.async { self.refresh() } }
+    }
+
+    // MARK: For the host's `CPMapTemplateDelegate`
+
+    /// Answer to `mapTemplate(_:displayStyleFor:)`: the lanes are a picture
+    /// with no words.
+    public static func displayStyle(for maneuver: CPManeuver) -> CPManeuverDisplayStyle {
+        CarManeuvers.isLanes(maneuver) ? .symbolOnly : []
+    }
+
+    /// Call from `mapTemplateDidCancelNavigation(_:)`: the car's own
+    /// navigation has taken over, and Apple wants ours ended at once.
+    public func cancelledByCar() {
+        TripSession.shared.end()
+    }
+}
+
+@available(iOS 14.0, *)
+extension CarDriving: CPSessionConfigurationDelegate {
+    public func sessionConfiguration(_ sessionConfiguration: CPSessionConfiguration, contentStyleChanged contentStyle: CPContentStyle) {
+        applyNight()
+    }
+}
+
+/// What the shared trip tells its screens. All on the main thread.
+@available(iOS 14.0, *)
+extension CarDriving: NavigationServiceDelegate {
+    public nonisolated func navigationService(_ service: NavigationService, didUpdate progress: RouteProgress, with location: CLLocation, rawLocation: CLLocation) {
+        MainActor.assumeIsolated {
+            guard service === client else { return }
+            // Until the navigator has left the last trip's end, it is not
+            // where the driver is.
+            if TripSession.shared.guidance?.navigatorBehind != true { map?.tick(progress, at: location) }
+            refresh()
+        }
+    }
+
+    public nonisolated func navigationService(_ service: NavigationService, willRerouteFrom location: CLLocation) {
+        MainActor.assumeIsolated { refresh() }
+    }
+
+    public nonisolated func navigationService(_ service: NavigationService, didFailToRerouteWith error: Error) {
+        MainActor.assumeIsolated { refresh() }
+    }
+
+    public nonisolated func navigationService(_ service: NavigationService, didRerouteAlong route: Route, at location: CLLocation?, proactive: Bool) {
+        MainActor.assumeIsolated { routeChanged(service) }
+    }
+
+    public nonisolated func navigationService(_ service: NavigationService, didRefresh routeProgress: RouteProgress) {
+        MainActor.assumeIsolated { routeChanged(service) }
+    }
+
+    public nonisolated func navigationService(_ service: NavigationService, didUpdateAlternatives updatedAlternatives: [AlternativeRoute], removedAlternatives: [AlternativeRoute]) {
+        MainActor.assumeIsolated { refresh() }
+    }
+
+    public nonisolated func navigationService(_ service: NavigationService, didArriveAt waypoint: Waypoint) -> Bool {
+        MainActor.assumeIsolated { refresh() }
+        // Only the phone's page is asked; this is not read.
+        return true
+    }
+
+    private func routeChanged(_ service: NavigationService) {
+        guard service === client else { return }
+        map?.routeChanged(service.routeProgress)
+        refresh()
+    }
+}
