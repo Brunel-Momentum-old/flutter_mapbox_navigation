@@ -87,7 +87,8 @@ public class FlutterMapboxNavigationView : NavigationFactory, FlutterPlatformVie
             }
             else if(call.method == "detachFromTrip")
             {
-                let attached = strongSelf.tripClient != nil
+                let attached = strongSelf.tripClient != nil || TripSession.shared.isMovingOver(strongSelf)
+                TripSession.shared.stayBehind(strongSelf)
                 strongSelf.leaveTrip()
                 result(attached)
             }
@@ -247,6 +248,7 @@ public class FlutterMapboxNavigationView : NavigationFactory, FlutterPlatformVie
             result(true)
             return
         }
+        TripSession.shared.callOffStart(of: self)
         if (navigationService != nil) {
             Self.finish(navigationService)
             navigationService = nil
@@ -402,8 +404,21 @@ public class FlutterMapboxNavigationView : NavigationFactory, FlutterPlatformVie
         }
 
         // Double start: end the live session before building a new service.
-        tearDownEmbeddedNavigation()
-        TripSession.shared.pageWillStartTrip(self)
+        autoreleasepool {
+            tearDownEmbeddedNavigation()
+            TripSession.shared.pageWillStartTrip(self)
+        }
+        TripSession.shared.whenLastTripIsGone(for: self) { [weak self, weak hostViewController] go in
+            guard go, let self = self, let hostViewController = hostViewController else {
+                result(false)
+                return
+            }
+            self.beginOwnTrip(in: hostViewController, response: response, routeOptions: routeOptions)
+            result(true)
+        }
+    }
+
+    private func beginOwnTrip(in hostViewController: UIViewController, response: RouteResponse, routeOptions: NavigationRouteOptions) {
         isEmbeddedNavigation = true
         guidance.guidanceStartedAt = nil
         guidance.navigatorBehind = false
@@ -422,7 +437,6 @@ public class FlutterMapboxNavigationView : NavigationFactory, FlutterPlatformVie
                       response: response,
                       routeIndex: selectedRouteIndex,
                       routeOptions: routeOptions)
-        result(true)
     }
 
     /// Puts the guidance map over the base map, showing the trip `service`
@@ -481,7 +495,8 @@ public class FlutterMapboxNavigationView : NavigationFactory, FlutterPlatformVie
     /// running at the same time.
     func attachToTrip(result: @escaping FlutterResult) {
         guard TripSession.shared.isGuiding else {
-            result(false)
+            // Between two trips, and on its way to the next.
+            result(TripSession.shared.isMovingOver(self))
             return
         }
         guard joinTrip() else {
@@ -538,7 +553,8 @@ public class FlutterMapboxNavigationView : NavigationFactory, FlutterPlatformVie
     }
 
     override func endNavigation(result: FlutterResult?) {
-        guard tripClient != nil else {
+        guard tripClient != nil || TripSession.shared.isMovingOver(self) else {
+            TripSession.shared.callOffStart(of: self)
             super.endNavigation(result: result)
             return
         }

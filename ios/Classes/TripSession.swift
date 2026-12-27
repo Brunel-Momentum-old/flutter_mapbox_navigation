@@ -88,6 +88,14 @@ public final class TripSession {
     /// The page showing the shared trip.
     private weak var page: FlutterMapboxNavigationView?
 
+    /// The page to put on the next trip, while the last one goes.
+    private weak var pageMovingOver: FlutterMapboxNavigationView?
+
+    /// The route controller of the trip that ended last, until it is gone.
+    private weak var lastRouter: Router?
+    private var waitingStart: UUID?
+    private weak var waitingPage: NavigationFactory?
+
     /// A page's own trip. Weak: that page decides how long it lives.
     private weak var ownTripPage: NavigationFactory?
     private weak var ownTripService: NavigationService?
@@ -125,14 +133,14 @@ public final class TripSession {
         let options = request.makeRouteOptions()
         let task = Directions.shared.calculate(options) { [weak self] _, result in
             guard let self = self, let pending = self.pending, pending.token == token else { return }
-            self.pending = nil
             switch result {
             case let .success(response) where !(response.routes ?? []).isEmpty:
-                self.begin(request, response: response, options: options)
-                completion(.success(()))
+                self.begin(pending, response: response, options: options)
             case .success:
+                self.pending = nil
                 self.fail(TripError(code: "route_failed", message: "No route found"), completion)
             case let .failure(error):
+                self.pending = nil
                 self.fail(TripError(code: "route_failed", message: error.localizedDescription), completion)
             }
         }
@@ -147,6 +155,7 @@ public final class TripSession {
         cancelPending(code: "cancelled", message: "The trip was ended before it began")
         guard trip != nil else {
             if wasPending {
+                tellPageMovingOverItEnded()
                 outcome = .ended
                 changed()
             }
@@ -157,22 +166,84 @@ public final class TripSession {
         changed()
     }
 
-    private func begin(_ request: TripRequest, response: RouteResponse, options: NavigationRouteOptions) {
+    private func begin(_ start: Pending, response: RouteResponse, options: NavigationRouteOptions) {
         // The page stays on screen and moves over to the new trip.
-        let shownOn = page
-        // Freed now and not at the end of this turn: a service that goes
-        // after the next one is made resets the re-route settings the SDK
-        // keeps for both.
+        if let page = page { pageMovingOver = page }
+        // The pool: what is let go of here goes now and not at the end of
+        // this turn.
         autoreleasepool {
             if let own = ownTripPage, ownTripService != nil { own.tripTakenOver() }
             stopTrip { $0.leaveTrip() }
         }
+        // `pending` until then, so the start can still be called off, and
+        // whoever calls it off answers it.
+        whenLastTripIsGone { [weak self] go in
+            guard go, let self = self, self.pending?.token == start.token else { return }
+            self.pending = nil
+            let next = SharedTrip(request: start.request, response: response, options: options)
+            self.trip = next
+            next.service.start()
+            let shownOn = self.pageMovingOver
+            self.pageMovingOver = nil
+            shownOn?.joinTrip()
+            self.changed()
+            start.completion(.success(()))
+        }
+    }
 
-        let next = SharedTrip(request: request, response: response, options: options)
-        trip = next
-        next.service.start()
-        shownOn?.joinTrip()
-        changed()
+    /// Runs `make` with true once the last trip's route controller is
+    /// gone: at once if it is, or a few turns of the main thread later.
+    ///
+    /// To the SDK a trip lasts until then, whatever has been stopped on
+    /// it, and a guidance view that has just been taken down is held on to
+    /// a little longer. A second controller made meanwhile counts as a
+    /// second session, and the first one going resets the re-route
+    /// settings the SDK keeps for both.
+    ///
+    /// Only the latest start goes ahead; one before it that still waits is
+    /// run with false, as is one called off.
+    func whenLastTripIsGone(for page: NavigationFactory? = nil, _ make: @escaping (Bool) -> Void) {
+        let start = UUID()
+        waitingStart = start
+        waitingPage = page
+        waitForLastTrip(start, until: Date().addingTimeInterval(Self.lastTripPatience), make)
+    }
+
+    /// A screen that never lets go must not keep the driver from setting
+    /// off.
+    private static let lastTripPatience: TimeInterval = 1
+
+    private func waitForLastTrip(_ start: UUID, until limit: Date, _ make: @escaping (Bool) -> Void) {
+        guard waitingStart == start else {
+            make(false)
+            return
+        }
+        guard lastRouter != nil, Date() < limit else {
+            if lastRouter != nil { navTrace("the last trip is still held on to: starting all the same") }
+            waitingStart = nil
+            make(true)
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
+            self.waitForLastTrip(start, until: limit, make)
+        }
+    }
+
+    /// The page gave up on the start it is waiting for.
+    func callOffStart(of page: NavigationFactory) {
+        if waitingPage === page { waitingStart = nil }
+    }
+
+    private func tellPageMovingOverItEnded() {
+        pageMovingOver?.sendEvent(eventType: .navigation_finished)
+        pageMovingOver = nil
+    }
+
+    /// Between two trips the page is on neither.
+    func isMovingOver(_ page: FlutterMapboxNavigationView) -> Bool { pageMovingOver === page }
+
+    func stayBehind(_ page: FlutterMapboxNavigationView) {
+        if pageMovingOver === page { pageMovingOver = nil }
     }
 
     private func stopTrip(feedback: EndOfRouteFeedback? = nil, page tell: (FlutterMapboxNavigationView) -> Void) {
@@ -197,6 +268,7 @@ public final class TripSession {
         if let trip = trip {
             request = trip.request
         } else {
+            tellPageMovingOverItEnded()
             outcome = .failed
             failure = error
         }
@@ -221,8 +293,9 @@ public final class TripSession {
     /// it. Its `delegate` hears everything that happens on the trip; the
     /// questions (may it re-route, …) are answered by the trip itself.
     ///
-    /// Held here until `detachClient(_:)` or the end of the trip. Nil when
-    /// no shared trip is running.
+    /// Held here until `detachClient(_:)` or the end of the trip, so keep
+    /// it weakly: a strong hold keeps the trip's service alive beside the
+    /// next one's. Nil when no shared trip is running.
     public func attachClient() -> NavigationService? {
         assert(Thread.isMainThread)
         return trip?.addClient()
@@ -272,7 +345,9 @@ public final class TripSession {
 
     /// Called before a page makes a service of its own.
     func pageWillStartTrip(_ page: NavigationFactory) {
-        // The pool for the reason in `begin`.
+        // It says itself where it goes; only another page has to be told.
+        if pageMovingOver === page { pageMovingOver = nil }
+        // The pool as in `begin`.
         autoreleasepool {
             end()
             if let other = ownTripPage, other !== page, ownTripService != nil { other.tripTakenOver() }
@@ -284,7 +359,9 @@ public final class TripSession {
         ownTripPage = page
     }
 
-    func pageTripFinished(_ service: NavigationService) {
+    /// Every trip that ends, of either kind, passes here.
+    func tripFinished(_ service: NavigationService) {
+        lastRouter = service.router
         guard ownTripService === service else { return }
         ownTripService = nil
         ownTripPage = nil

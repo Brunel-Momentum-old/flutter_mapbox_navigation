@@ -443,7 +443,7 @@ public class NavigationFactory : NSObject, FlutterStreamHandler
         navTrace("trip finished")
         service.endNavigation(feedback: feedback)
         service.router.finishRouting()
-        TripSession.shared.pageTripFinished(service)
+        TripSession.shared.tripFinished(service)
     }
 
     /// Lets go of everything that belongs to the trip's map, which has

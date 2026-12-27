@@ -8,6 +8,7 @@
 
 import CoreLocation
 import Flutter
+import MapboxCommon
 import MapboxCoreNavigation
 import MapboxDirections
 import MapboxNavigation
@@ -33,6 +34,18 @@ final class RouteStub: URLProtocol {
     override func stopLoading() {}
 }
 
+/// Counts the SDK's own complaint about a second route controller made
+/// while the last one is still there.
+final class SDKLog: NSObject, LogWriterBackend {
+    static let shared = SDKLog()
+    private(set) var doubleSessions = 0
+    func writeLog(for level: LoggingLevel, message: String) {
+        guard message.contains("Two simultaneous active navigation sessions") else { return }
+        print("SDKLOG \(message.prefix(60))")
+        DispatchQueue.main.async { self.doubleSessions += 1 }
+    }
+}
+
 final class TripSessionTests: XCTestCase {
     private var session: TripSession { TripSession.shared }
     private var host: FlutterViewController {
@@ -43,6 +56,7 @@ final class TripSessionTests: XCTestCase {
 
     override class func setUp() {
         URLProtocol.registerClass(RouteStub.self)
+        LogConfiguration.registerLogWriterBackend(forLogWriter: SDKLog.shared)
     }
 
     override func setUp() {
@@ -53,7 +67,10 @@ final class TripSessionTests: XCTestCase {
     override func tearDown() {
         turn { session.end() }
         wait(0.5)
+        XCTAssertEqual(SDKLog.shared.doubleSessions, expectedDoubleSessions, "never two sessions at once")
     }
+
+    private var expectedDoubleSessions = 0
 
     // MARK: Helpers
 
@@ -192,6 +209,247 @@ final class TripSessionTests: XCTestCase {
         _ = channel.onCancel(withArguments: nil)
         NotificationCenter.default.removeObserver(watch)
         turn { p.view().removeFromSuperview() }
+    }
+
+    // MARK: One session at a time
+
+    /// `tearDown` checks that the SDK never saw two.
+    func testReplacedWithNoPage() {
+        startTrip("a")
+        wait(0.5)
+        weak var old = session.navigationService
+        let id = session.tripId
+        startTrip("b")
+        XCTAssertNil(old)
+        XCTAssertNotEqual(session.tripId, id)
+        XCTAssertEqual(session.destinationId, "b")
+        assertDriving("the replacement")
+    }
+
+    func testReplacedTripMovesThePageOver() {
+        startTrip("a")
+        let p = page(903)
+        turn { p.attachToTrip { _ in } }
+        wait(0.5)
+        weak var old = session.navigationService
+        startTrip("b")
+        XCTAssertNil(old)
+        XCTAssertTrue(session.isShownOnPhone)
+        XCTAssertNotNil(p._navigationViewController)
+        assertDriving("the replacement, on the page")
+        turn { p.view().removeFromSuperview() }
+    }
+
+    /// Replaced in the moment the page is still coming up.
+    func testReplacedAsThePageAttaches() {
+        startTrip("a")
+        let p = page(904)
+        turn { p.attachToTrip { _ in } }
+        startTrip("b")
+        XCTAssertTrue(session.isShownOnPhone)
+        turn { p.view().removeFromSuperview() }
+    }
+
+    func testReplacedWhileASecondScreenShowsIt() {
+        startTrip("a")
+        weak var client = session.attachClient()
+        XCTAssertNotNil(client)
+        weak var old = session.navigationService
+        startTrip("b")
+        XCTAssertNil(client)
+        XCTAssertNil(old)
+    }
+
+    /// Holding the old trip here stretches the moment between two trips,
+    /// to the second it is waited for at most.
+    private func startOver(_ id: String, meanwhile: () -> Void) -> Result<Void, TripError>? {
+        var held = session.navigationService
+        var answer: Result<Void, TripError>?
+        turn { session.start(request(id)) { answer = $0 } }
+        until("the old trip has ended") { !session.isGuiding }
+        XCTAssertNotNil(held)
+        XCTAssertEqual(session.state, .building)
+        XCTAssertNil(answer)
+        turn(meanwhile)
+        turn { held = nil }
+        until("answered") { answer != nil }
+        return answer
+    }
+
+    /// Somebody who never lets go costs a second, not the trip.
+    func testAnOldTripThatIsNeverLetGoOfDoesNotStopTheNext() {
+        startTrip("a")
+        let held = session.navigationService
+        let from = Date()
+        startTrip("b")
+        XCTAssertNotNil(held)
+        XCTAssertGreaterThan(Date().timeIntervalSince(from), 0.9)
+        XCTAssertEqual(session.destinationId, "b")
+        assertDriving("the replacement")
+        expectedDoubleSessions = 1
+    }
+
+    func testEndedBetweenTwoTrips() {
+        startTrip("a")
+        var events: [String] = []
+        let p = page(907) { events.append($0) }
+        turn { p.attachToTrip { _ in } }
+        wait(0.5)
+        let answer = startOver("b") { p.endNavigation(result: nil) }
+        guard case let .failure(error)? = answer else { return XCTFail("it began all the same") }
+        XCTAssertEqual(error.code, "cancelled")
+        wait(0.3)
+        XCTAssertFalse(session.isGuiding)
+        XCTAssertEqual(session.state, .ended)
+        XCTAssertEqual(finished(events), 1)
+        turn { p.view().removeFromSuperview() }
+    }
+
+    func testThePageLeavesBetweenTwoTrips() {
+        startTrip("a")
+        let p = page(908)
+        turn { p.attachToTrip { _ in } }
+        wait(0.5)
+        let answer = startOver("b") { session.stayBehind(p) }
+        guard case .success? = answer else { return XCTFail("it did not begin") }
+        XCTAssertTrue(session.isGuiding)
+        XCTAssertFalse(session.isShownOnPhone)
+        XCTAssertNil(p._navigationViewController)
+        turn { p.view().removeFromSuperview() }
+    }
+
+    func testAPagesOwnStartCalledOffWhileItWaits() {
+        startTrip()
+        var held = session.navigationService
+        let p = page(909)
+        var built: Any?, started: Any?
+        turn { p.buildRoute(arguments: stops) { built = $0 } }
+        until("built") { built != nil }
+        turn { p.startEmbeddedNavigation(arguments: stops) { started = $0 } }
+        XCTAssertNotNil(held)
+        XCTAssertNil(started)
+        turn { p.endNavigation(result: nil) }
+        turn { held = nil }
+        until("answered") { started != nil }
+        XCTAssertEqual(started as? Bool, false)
+        XCTAssertNil(p._navigationViewController)
+        turn { p.view().removeFromSuperview() }
+    }
+
+    func testAFailedReplacementKeepsTheTrip() {
+        startTrip("a")
+        RouteStub.fails = true
+        var code: String?
+        turn { session.start(request("c")) { if case let .failure(error) = $0 { code = error.code } } }
+        XCTAssertEqual(session.state, .building)
+        XCTAssertTrue(session.isGuiding)
+        until("failure answered") { code != nil }
+        XCTAssertEqual(code, "route_failed")
+        XCTAssertEqual(session.state, .active)
+        XCTAssertEqual(session.destinationId, "a")
+    }
+
+    func testEndTellsThePageAndTheNextTripStartsClean() {
+        startTrip()
+        var events: [String] = []
+        let p = page(902) { events.append($0) }
+        turn { p.attachToTrip { _ in } }
+        wait(0.5)
+        turn { session.end() }
+        XCTAssertNil(p._navigationViewController)
+        XCTAssertEqual(finished(events), 1)
+        // And from the page.
+        startTrip()
+        turn { p.attachToTrip { _ in } }
+        turn { p.endNavigation(result: nil) }
+        XCTAssertEqual(session.state, .ended)
+        XCTAssertEqual(finished(events), 2)
+        turn { p.view().removeFromSuperview() }
+    }
+
+    func testAPagesOwnTripAndASharedOneTakeTurns() {
+        startTrip()
+        var events: [String] = []
+        let p = page(905) { events.append($0) }
+        startOwnTrip(on: p)
+        XCTAssertFalse(session.isGuiding, "a page's own trip ends the shared one")
+        until("own nav_state") { events.contains { $0.contains("nav_state") } }
+        turn { XCTAssertTrue(p._navigationViewController?.navigationService is MapboxNavigationService) }
+        startTrip()
+        XCTAssertNil(p._navigationViewController)
+        XCTAssertEqual(finished(events), 1)
+        assertDriving("a shared trip after a page's own")
+        turn { p.view().removeFromSuperview() }
+    }
+
+    func testAPageDroppedWithItsOwnTripTakesTheTripWithIt() {
+        var p: FlutterMapboxNavigationView? = page(906)
+        startOwnTrip(on: p!)
+        wait(0.5)
+        weak var service = p!._navigationViewController?.navigationService
+        weak var gone = p
+        turn { p!.view().removeFromSuperview(); p = nil }
+        until("page freed") { gone == nil }
+        until("service freed") { service == nil }
+    }
+
+    // MARK: The trip's life apart from any page
+
+    func testRunsAndEndsWithNoPage() {
+        startTrip()
+        XCTAssertEqual(session.state, .active)
+        XCTAssertEqual(session.destinationName, "Sam")
+        XCTAssertFalse(session.isShownOnPhone)
+        XCTAssertNotNil(session.voiceController)
+        XCTAssertEqual(session.navigationService?.router.reroutesProactively, false)
+        assertDriving("no page")
+        weak var service = session.navigationService
+        turn { session.end() }
+        XCTAssertEqual(session.state, .ended)
+        XCTAssertNil(service)
+    }
+
+    func testDetach() {
+        startTrip()
+        let p = page(911)
+        turn { p.attachToTrip { _ in } }
+        wait(0.5)
+        weak var controller = p._navigationViewController
+        turn { p.leaveTrip() }
+        XCTAssertFalse(session.isShownOnPhone)
+        // UIKit holds on to a screen it has just taken down for a moment.
+        until("guidance view freed", 1) { controller == nil }
+        assertDriving("page detached")
+        turn { p.view().removeFromSuperview() }
+    }
+
+    func testThrownAwayWhileAttached() {
+        startTrip()
+        var events: [String] = []
+        var p: FlutterMapboxNavigationView? = page(912) { events.append($0) }
+        turn { p!.attachToTrip { _ in } }
+        wait(0.5)
+        weak var gone = p
+        turn { p!.view().removeFromSuperview(); p = nil }
+        until("page freed") { gone == nil }
+        XCTAssertFalse(session.isShownOnPhone)
+        assertDriving("page thrown away")
+        XCTAssertEqual(finished(events), 0)
+    }
+
+    func testSecondClientCannotStopTheTrip() {
+        startTrip()
+        turn {
+            let client = session.attachClient()!
+            client.start()
+            client.stop()
+            XCTAssertTrue(client.router === session.navigationService?.router)
+            session.detachClient(client)
+        }
+        assertDriving("after a client's stop()")
+        turn { session.attachClient()?.endNavigation(feedback: nil) }
+        XCTAssertEqual(session.state, .ended)
+        XCTAssertNil(session.attachClient())
     }
 }
 
