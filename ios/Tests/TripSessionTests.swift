@@ -46,6 +46,20 @@ final class SDKLog: NSObject, LogWriterBackend {
     }
 }
 
+/// Every shared trip made since: each posts a change with an id of its own.
+final class SharedTripsSeen {
+    private(set) var ids = Set<UUID>()
+    private var watch: NSObjectProtocol?
+    init() {
+        let before = TripSession.shared.tripId
+        watch = NotificationCenter.default.addObserver(
+            forName: TripSession.didChangeNotification, object: nil, queue: nil) { [weak self] _ in
+            if let id = TripSession.shared.tripId, id != before { self?.ids.insert(id) }
+        }
+    }
+    deinit { watch.map(NotificationCenter.default.removeObserver) }
+}
+
 final class TripSessionTests: XCTestCase {
     private var session: TripSession { TripSession.shared }
     private var host: FlutterViewController {
@@ -334,6 +348,111 @@ final class TripSessionTests: XCTestCase {
         XCTAssertEqual(started as? Bool, false)
         XCTAssertNil(p._navigationViewController)
         turn { p.view().removeFromSuperview() }
+    }
+
+    // Both kinds of start wait in the same place. `held` keeps the old
+    // trip's route controller alive, so the first of the two is really
+    // waiting when the second comes.
+
+    func testAPagesStartOvertakesASharedOneThatWaits() {
+        var events: [String] = []
+        let p = page(930) { events.append($0) }
+        var built: Any?
+        turn { p.buildRoute(arguments: stops) { built = $0 } }
+        until("built") { built != nil }
+        startTrip("a")
+        var held = session.navigationService
+        let sharedTrips = SharedTripsSeen()
+
+        var sharedAnswers: [String] = [], pageAnswers: [Bool?] = []
+        turn { session.start(request("b")) { sharedAnswers.append(self.code($0)) } }
+        until("the shared start waits") { isAnyStartWaiting && !session.isGuiding }
+        turn { p.startEmbeddedNavigation(arguments: stops) { pageAnswers.append($0 as? Bool) } }
+        XCTAssertNotNil(held)
+        XCTAssertEqual(sharedAnswers, ["cancelled"])
+        XCTAssertEqual(pageAnswers, [], "now the page's start waits")
+        XCTAssertTrue(isAnyStartWaiting)
+
+        turn { held = nil }
+        until("the page's start answered") { !pageAnswers.isEmpty }
+        weak var made: NavigationService?
+        turn { made = p._navigationViewController?.navigationService }
+        XCTAssertNotNil(made)
+        // Longer than the loop of the overtaken start takes to come round.
+        wait(0.15)
+        turn { XCTAssertTrue(p._navigationViewController?.navigationService === made) }
+        XCTAssertEqual(sharedAnswers, ["cancelled"])
+        XCTAssertEqual(pageAnswers, [true])
+        XCTAssertEqual(sharedTrips.ids.count, 0)
+        XCTAssertFalse(session.isGuiding)
+        XCTAssertEqual(finished(events), 0, "a page's trip that was replaced would have said so")
+        XCTAssertFalse(isAnyStartWaiting)
+
+        startTrip("c")
+        XCTAssertEqual(session.destinationId, "c")
+        XCTAssertEqual(sharedTrips.ids.count, 1)
+        XCTAssertEqual(finished(events), 1)
+        XCTAssertFalse(isAnyStartWaiting)
+        turn { p.view().removeFromSuperview() }
+    }
+
+    func testASharedStartOvertakesAPagesOneThatWaits() {
+        var events: [String] = []
+        let p = page(931) { events.append($0) }
+        var built: Any?
+        turn { p.buildRoute(arguments: stops) { built = $0 } }
+        until("built") { built != nil }
+        startTrip("a")
+        var held = session.navigationService
+        let sharedTrips = SharedTripsSeen()
+
+        var sharedAnswers: [String] = [], pageAnswers: [Bool?] = []
+        turn { p.startEmbeddedNavigation(arguments: stops) { pageAnswers.append($0 as? Bool) } }
+        XCTAssertNotNil(held)
+        XCTAssertTrue(isAnyStartWaiting)
+        XCTAssertEqual(pageAnswers, [])
+        turn { session.start(request("b")) { sharedAnswers.append(self.code($0)) } }
+        until("the page's start answered") { !pageAnswers.isEmpty }
+        XCTAssertEqual(pageAnswers, [false])
+        XCTAssertEqual(sharedAnswers, [], "now the shared start waits")
+        XCTAssertTrue(isAnyStartWaiting)
+
+        turn { held = nil }
+        until("the shared start answered") { !sharedAnswers.isEmpty }
+        let id = session.tripId
+        wait(0.15)
+        XCTAssertEqual(sharedAnswers, ["started"])
+        XCTAssertEqual(pageAnswers, [false])
+        XCTAssertEqual(session.tripId, id)
+        XCTAssertEqual(session.destinationId, "b")
+        XCTAssertEqual(sharedTrips.ids.count, 1)
+        XCTAssertNil(p._navigationViewController)
+        XCTAssertNil(p.navigationService)
+        XCTAssertEqual(finished(events), 0, "a page's trip that was replaced would have said so")
+        XCTAssertFalse(isAnyStartWaiting)
+
+        turn { p.startEmbeddedNavigation(arguments: stops) { pageAnswers.append($0 as? Bool) } }
+        until("the third start answered") { pageAnswers.count == 2 }
+        XCTAssertEqual(pageAnswers, [false, true])
+        XCTAssertNotNil(p._navigationViewController)
+        XCTAssertFalse(session.isGuiding)
+        XCTAssertFalse(isAnyStartWaiting)
+        turn { p.endNavigation(result: nil) }
+        turn { p.view().removeFromSuperview() }
+    }
+
+    /// Read by name: both are the session's own business.
+    private var isAnyStartWaiting: Bool {
+        let waiting = Mirror(reflecting: session).children.filter { $0.label == "waitingStart" || $0.label == "pending" }
+        XCTAssertEqual(waiting.count, 2, "renamed?")
+        return waiting.contains { Mirror(reflecting: $0.value).children.count > 0 }
+    }
+
+    private func code(_ answer: Result<Void, TripError>) -> String {
+        switch answer {
+        case .success: return "started"
+        case let .failure(error): return error.code
+        }
     }
 
     func testAFailedReplacementKeepsTheTrip() {
