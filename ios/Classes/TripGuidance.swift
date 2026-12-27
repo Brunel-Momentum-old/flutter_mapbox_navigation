@@ -47,7 +47,7 @@ final class TripGuidance {
         settleNavigator(router, voice: voice, at: location, phone: rawLocation)
         // A re-route that fails, or that the navigator drops, tells nobody
         // it is over. A driver back on the route was left "off route" for
-        // the rest of the trip: the route hidden, no door view.
+        // the rest of the trip, with the route hidden.
         if (offRoute || rerouting), router.userIsOnRoute(location) {
             offRoute = false
             rerouting = false

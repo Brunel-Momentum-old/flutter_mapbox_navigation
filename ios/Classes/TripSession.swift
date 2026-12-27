@@ -34,7 +34,7 @@ public final class TripSession {
 
     /// Posted on the main thread whenever `state`, `tripId`, the
     /// destination or `isShownOnPhone` changes.
-    public static let didChangeNotification = Notification.Name("BrunelTripSessionDidChange")
+    public static let didChangeNotification = Notification.Name("TripSessionDidChange")
 
     /// `building` also while a running trip is about to be replaced; see
     /// `isGuiding`.
@@ -436,8 +436,8 @@ public final class TripSession {
 
     /// Left to itself the navigator keeps producing positions when fixes
     /// stop, carrying the driver on along the route at their last speed.
-    /// A phone that lost GPS mid-drive was "driven" to the stop and marked
-    /// as arrived. With a patience this long it speaks only when the phone
+    /// A phone that lost GPS mid-drive was "driven" to the destination and
+    /// reported as arrived. With a patience this long it speaks only when the phone
     /// has a real fix. This has to be set before anything else touches the
     /// navigation SDK, and only once; the car can get here before Flutter
     /// does.

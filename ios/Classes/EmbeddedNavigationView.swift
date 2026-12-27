@@ -525,7 +525,7 @@ public class FlutterMapboxNavigationView : NavigationFactory, FlutterPlatformVie
                       routeIndex: indexed.routeIndex,
                       routeOptions: attachment.client.routeProgress.routeOptions,
                       attachment: attachment)
-        // The next tick can be a while off with the van parked. Once the
+        // The next tick can be a while off with the car parked. Once the
         // map is laid out, show where the trip already is.
         DispatchQueue.main.async { [weak self] in
             guard let self = self, let client = self.tripClient, client === attachment.client else { return }
