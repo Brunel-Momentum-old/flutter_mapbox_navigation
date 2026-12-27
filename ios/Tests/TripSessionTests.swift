@@ -163,6 +163,36 @@ final class TripSessionTests: XCTestCase {
         XCTAssertEqual(finished(events), 1)
         turn { p.view().removeFromSuperview() }
     }
+
+    // MARK: No shared trip
+
+    func testAPagesOwnTripSaysNothingOnTheTripChannel() {
+        let channel = TripChannel()
+        session.add(channel)
+        var sent: [String] = []
+        var notes = 0
+        let watch = NotificationCenter.default.addObserver(
+            forName: TripSession.didChangeNotification, object: nil, queue: nil) { _ in notes += 1 }
+        _ = channel.onListen(withArguments: nil) { sent.append("\($0 ?? "")") }
+        let before = session.state
+
+        let p = page(923)
+        startOwnTrip(on: p)
+        wait(1)
+        // Its own voice, untouched by an end() that had nothing to end.
+        XCTAssertNotNil(p._navigationViewController?.voiceController)
+        XCTAssertNil(session.voiceController)
+        turn { p.endNavigation(result: nil) }
+        turn { session.end() }
+        wait(0.2)
+
+        XCTAssertEqual(sent, [])
+        XCTAssertEqual(notes, 0)
+        XCTAssertEqual(session.state, before)
+        _ = channel.onCancel(withArguments: nil)
+        NotificationCenter.default.removeObserver(watch)
+        turn { p.view().removeFromSuperview() }
+    }
 }
 
 let fixtureRoute = #"""
