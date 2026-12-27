@@ -206,6 +206,19 @@ class MainActivity: FlutterFragmentActivity() {
     _controller.startNavigation();
 ```
 
+#### A Trip That Outlives the Page (iOS)
+
+`startNavigation` on a view starts a trip that ends with that view. `MapBoxTrip` starts one that belongs to the app: it runs with no view and with the phone locked, and any view can show it and leave it again.
+
+```dart
+await MapBoxTrip.instance.start(wayPoints: wayPoints, destinationId: 'stop-9', options: _options);
+await _controller.attachToTrip();   // this view now shows it
+await _controller.detachFromTrip(); // or just close the page
+await MapBoxTrip.instance.end();
+```
+
+There is only ever one trip: whichever kind starts later ends the one before. Native code reaches the same trip through `TripSession.shared`. On Android `isSupported()` is false and `start` throws `unsupported`.
+
 ### Additional IOS Configuration
 Add the following to your `info.plist` file
 

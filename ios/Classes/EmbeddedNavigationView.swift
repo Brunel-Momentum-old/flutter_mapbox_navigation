@@ -24,6 +24,8 @@ public class FlutterMapboxNavigationView : NavigationFactory, FlutterPlatformVie
     var selectedRouteIndex = 0
     var routeOptions: NavigationRouteOptions?
     var navigationService: NavigationService!
+    /// This page's hold on the shared trip, while it is attached.
+    var tripClient: TripClientService?
 
     var _mapInitialized = false;
     var locationManager = CLLocationManager()
@@ -78,6 +80,16 @@ public class FlutterMapboxNavigationView : NavigationFactory, FlutterPlatformVie
             else if(call.method == "finishNavigation")
             {
                 strongSelf.endNavigation(result: result)
+            }
+            else if(call.method == "attachToTrip")
+            {
+                strongSelf.attachToTrip(result: result)
+            }
+            else if(call.method == "detachFromTrip")
+            {
+                let attached = strongSelf.tripClient != nil
+                strongSelf.leaveTrip()
+                result(attached)
             }
             else if(call.method == "startFreeDrive")
             {
@@ -258,36 +270,8 @@ public class FlutterMapboxNavigationView : NavigationFactory, FlutterPlatformVie
             flutterResult(false)
         }
 
-        guard let oWayPoints = arguments?["wayPoints"] as? NSDictionary else { failBuild(); return }
-
-        var locations = [Location]()
-
-        for item in oWayPoints as NSDictionary
-        {
-            guard let point = item.value as? NSDictionary else { failBuild(); return }
-            guard let oName = point["Name"] as? String else { failBuild(); return }
-            guard let oLatitude = point["Latitude"] as? Double else { failBuild(); return }
-            guard let oLongitude = point["Longitude"] as? Double else { failBuild(); return }
-            let oIsSilent = point["IsSilent"] as? Bool ?? false
-            let order = point["Order"] as? Int
-            let location = Location(name: oName, latitude: oLatitude, longitude: oLongitude, order: order,isSilent: oIsSilent)
-            locations.append(location)
-        }
-
-        if(!_isOptimized)
-        {
-            //waypoints must be in the right order
-            locations.sort(by: {$0.order ?? 0 < $1.order ?? 0})
-        }
-
-
-        for loc in locations
-        {
-            let location = Waypoint(coordinate: CLLocationCoordinate2D(latitude: loc.latitude!, longitude: loc.longitude!),
-                                    coordinateAccuracy: -1, name: loc.name)
-            location.separatesLegs = !loc.isSilent
-            _wayPoints.append(location)
-        }
+        guard let wayPoints = TripRequest.waypoints(from: arguments, keepOrder: _isOptimized) else { failBuild(); return }
+        _wayPoints.append(contentsOf: wayPoints)
 
         parseFlutterArguments(arguments: arguments)
         
@@ -296,32 +280,12 @@ public class FlutterMapboxNavigationView : NavigationFactory, FlutterPlatformVie
             _navigationMode = "driving"
         }
 
-        var mode: ProfileIdentifier = .automobileAvoidingTraffic
-
-        if (_navigationMode == "cycling")
-        {
-            mode = .cycling
-        }
-        else if(_navigationMode == "driving")
-        {
-            mode = .automobile
-        }
-        else if(_navigationMode == "walking")
-        {
-            mode = .walking
-        }
-
-        let routeOptions = NavigationRouteOptions(waypoints: _wayPoints, profileIdentifier: mode)
-        routeOptions.roadClassesToAvoid = .toll
-
-        if (_allowsUTurnAtWayPoints != nil)
-        {
-            routeOptions.allowsUTurnAtWaypoint = _allowsUTurnAtWayPoints!
-        }
-
-        routeOptions.distanceMeasurementSystem = _voiceUnits == "imperial" ? .imperial : .metric
-        routeOptions.locale = Locale(identifier: _language)
-        routeOptions.includesAlternativeRoutes = _alternatives
+        let routeOptions = TripRequest.routeOptions(waypoints: _wayPoints,
+                                                    mode: _navigationMode,
+                                                    units: _voiceUnits,
+                                                    language: _language,
+                                                    alternatives: _alternatives,
+                                                    allowsUTurnAtWaypoints: _allowsUTurnAtWayPoints)
         self.routeOptions = routeOptions
 
         // Generate the route object and draw it on the map
@@ -382,19 +346,33 @@ public class FlutterMapboxNavigationView : NavigationFactory, FlutterPlatformVie
     /// stacks a second NavigationViewController / NavigationService on top of
     /// a live one.
     func tearDownEmbeddedNavigation() {
+        guard tripClient == nil else {
+            leaveTrip()
+            return
+        }
         guard let previous = _navigationViewController else { return }
         Self.finish(previous.navigationService)
+        removeGuidanceView()
+        releaseTripObjects()
+    }
+
+    func removeGuidanceView() {
+        guard let previous = _navigationViewController else { return }
         previous.willMove(toParent: nil)
         previous.view.removeFromSuperview()
         previous.removeFromParent()
         _navigationViewController = nil
-        releaseTripObjects()
     }
 
     deinit {
         navTrace("view released")
         // Flutter let go of the view without a finishNavigation first.
-        if let live = _navigationViewController {
+        if let client = tripClient {
+            // A shared trip carries on without this page. The host view
+            // controller would keep the guidance view alive.
+            removeGuidanceView()
+            TripSession.shared.pageLeft(client)
+        } else if let live = _navigationViewController {
             Self.finish(live.navigationService)
         }
         eventChannel.setStreamHandler(nil)
@@ -425,26 +403,36 @@ public class FlutterMapboxNavigationView : NavigationFactory, FlutterPlatformVie
 
         // Double start: end the live session before building a new service.
         tearDownEmbeddedNavigation()
+        TripSession.shared.pageWillStartTrip(self)
         isEmbeddedNavigation = true
-        _guidanceStartedAt = nil
-        _navigatorBehind = false
-        _noRerouteUntil = nil
+        guidance.guidanceStartedAt = nil
+        guidance.navigatorBehind = false
+        guidance.noRerouteUntil = nil
         navTrace("trip starting")
 
-        let navLocationManager = self._simulateRoute ? SimulatedLocationManager(route: routes[selectedRouteIndex]) : HostLocationManager()
-        // Never `.onPoorGPS`: it drives the puck along the route by itself
-        // whenever 2.5 s pass without a good fix. A driver standing still
-        // indoors watched the map creep forward, then snap back and swing
-        // round each time a real fix arrived. Only a tunnel may be bridged.
-        navigationService = MapboxNavigationService(routeResponse: response,
-                                                            routeIndex: selectedRouteIndex,
-                                                            routeOptions: routeOptions,
-                                                            routingProvider: MapboxRoutingProvider(.hybrid),
-                                                            credentials: NavigationSettings.shared.directions.credentials,
-                                                            locationSource: navLocationManager,
-                                                    simulating: self._simulateRoute ? .always : .inTunnels)
+        navigationService = TripSession.makeService(routeResponse: response,
+                                                    routeIndex: selectedRouteIndex,
+                                                    routeOptions: routeOptions,
+                                                    simulate: _simulateRoute)
         navigationService.delegate = self
+        TripSession.shared.pageDidStartTrip(navigationService, page: self)
 
+        embedGuidance(in: hostViewController,
+                      service: navigationService,
+                      response: response,
+                      routeIndex: selectedRouteIndex,
+                      routeOptions: routeOptions)
+        result(true)
+    }
+
+    /// Puts the guidance map over the base map, showing the trip `service`
+    /// runs. `attachment` is set when that is the shared trip.
+    private func embedGuidance(in hostViewController: UIViewController,
+                               service: NavigationService,
+                               response: RouteResponse,
+                               routeIndex: Int,
+                               routeOptions: RouteOptions,
+                               attachment: TripSession.PageAttachment? = nil) {
         var dayStyle = CustomDayStyle()
         if(_mapStyleUrlDay != nil){
             dayStyle = CustomDayStyle(url: _mapStyleUrlDay)
@@ -458,14 +446,17 @@ public class FlutterMapboxNavigationView : NavigationFactory, FlutterPlatformVie
         let topSpacer = SpacerBannerViewController()
         let bottomSpacer = SpacerBannerViewController()
         let navigationOptions = NavigationOptions(styles: [dayStyle, nightStyle],
-                                                  navigationService: navigationService,
+                                                  navigationService: service,
+                                                  voiceController: attachment?.voice,
                                                   topBanner: topSpacer,
                                                   bottomBanner: bottomSpacer)
 
-        let navigationViewController = NavigationViewController(for: response, routeIndex: selectedRouteIndex, routeOptions: routeOptions, navigationOptions: navigationOptions)
+        let navigationViewController = NavigationViewController(for: response, routeIndex: routeIndex, routeOptions: routeOptions, navigationOptions: navigationOptions)
         navigationViewController.delegate = self
 
         resetHeadlessState()
+        // After the reset, which must not forget what the trip knows.
+        sharedGuidance = attachment?.guidance
         _topSpacer = topSpacer
         _bottomSpacer = bottomSpacer
         _navigationViewController = navigationViewController
@@ -482,8 +473,85 @@ public class FlutterMapboxNavigationView : NavigationFactory, FlutterPlatformVie
             setRate(MapPower.moving, on: map)
             _frameTrace?.watch(map, as: "nav")
         }
-        result(true)
+    }
 
+    // MARK: The shared trip — see TripSession.swift
+
+    /// Shows the shared trip here. A trip of the page's own cannot be
+    /// running at the same time.
+    func attachToTrip(result: @escaping FlutterResult) {
+        guard TripSession.shared.isGuiding else {
+            result(false)
+            return
+        }
+        guard joinTrip() else {
+            result(FlutterError(code: "NO_FLUTTER_VC", message: "Could not find a view controller to host navigation", details: nil))
+            return
+        }
+        result(true)
+    }
+
+    @discardableResult
+    func joinTrip() -> Bool {
+        if tripClient != nil { return true }
+        guard navigationMapView != nil, let hostViewController = embeddedHostViewController(),
+              let attachment = TripSession.shared.attachPage(self) else { return false }
+        isEmbeddedNavigation = true
+        tripClient = attachment.client
+        // The trip's own, so what is shown and asked for here matches it.
+        _voiceUnits = attachment.request.units
+        _language = attachment.request.language
+        _alternatives = attachment.request.alternatives
+        // As it is now, not as it was built: it may have been re-routed.
+        let indexed = attachment.client.indexedRouteResponse
+        embedGuidance(in: hostViewController,
+                      service: attachment.client,
+                      response: indexed.routeResponse,
+                      routeIndex: indexed.routeIndex,
+                      routeOptions: attachment.client.routeProgress.routeOptions,
+                      attachment: attachment)
+        // The next tick can be a while off with the van parked. Once the
+        // map is laid out, show where the trip already is.
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, let client = self.tripClient, client === attachment.client else { return }
+            client.repeatLastTick()
+        }
+        return true
+    }
+
+    /// Takes the shared trip off this page and leaves it running.
+    func leaveTrip() {
+        guard let client = tripClient else { return }
+        tripClient = nil
+        TripSession.shared.pageLeft(client)
+        removeGuidanceView()
+        // Before the release, which clears what is known about the trip.
+        sharedGuidance = nil
+        releaseTripObjects()
+    }
+
+    /// The shared trip ended, from here or anywhere else.
+    func sharedTripEnded() {
+        guard tripClient != nil else { return }
+        sendEvent(eventType: MapBoxEventType.navigation_finished)
+        leaveTrip()
+    }
+
+    override func endNavigation(result: FlutterResult?) {
+        guard tripClient != nil else {
+            super.endNavigation(result: result)
+            return
+        }
+        TripSession.shared.end()
+        result?(true)
+    }
+
+    override func tripTakenOver(byPage: Bool) {
+        if byPage {
+            tearDownEmbeddedNavigation()
+        } else {
+            super.tripTakenOver(byPage: byPage)
+        }
     }
 
     func constraintsWithPaddingBetween(holderView: UIView, topView: UIView, padding: CGFloat) {

@@ -192,34 +192,20 @@ extension NavigationFactory {
     /// The alternative worth offering right now, if any.
     func fasterAlternative() -> AlternativeRoute? {
         guard let router = _navigationViewController?.navigationService.router else { return nil }
-        return router.continuousAlternatives
-            .filter { !_declinedAlternatives.contains($0.id) }
-            .filter { $0.expectedTravelTimeDelta <= -_fasterRouteMinimumSaving }
-            .min { $0.expectedTravelTimeDelta < $1.expectedTravelTimeDelta }
+        return guidance.fasterAlternative(in: router)
     }
 
     func acceptFasterRoute(result: @escaping FlutterResult) {
-        guard let alternative = fasterAlternative(),
-              let router = _navigationViewController?.navigationService.router else {
+        guard let router = _navigationViewController?.navigationService.router else {
             result(false)
             return
         }
-        // The router tells its delegate about the switch, which sends the
-        // host its event; and it calls nobody back if the trip is already
-        // over, so the host is answered either way.
-        var answered = false
-        router.updateRoute(with: alternative.indexedRouteResponse, routeOptions: nil) { success in
-            answered = true
-            result(success)
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
-            if !answered { result(false) }
-        }
+        guidance.acceptFasterRoute(in: router) { result($0) }
     }
 
     func declineFasterRoute() {
         guard let alternative = fasterAlternative() else { return }
-        _declinedAlternatives.insert(alternative.id)
+        guidance.declinedAlternatives.insert(alternative.id)
         emitNavState()
     }
 
@@ -228,7 +214,7 @@ extension NavigationFactory {
     func resetHeadlessState() {
         _offRoute = false
         _rerouting = false
-        _declinedAlternatives.removeAll()
+        guidance.declinedAlternatives.removeAll()
         _lastProgress = nil
         _cameraState = nil
         _overviewRequested = false
@@ -242,7 +228,7 @@ extension NavigationFactory {
         // While the navigator is still where the last trip ended, what it
         // says about this one is not true yet; the host keeps its
         // "finding the route" state for the second or two it takes.
-        guard isEmbeddedNavigation, _eventSink != nil, !_navigatorBehind, let progress = _lastProgress else { return }
+        guard isEmbeddedNavigation, _eventSink != nil, !guidance.navigatorBehind, let progress = _lastProgress else { return }
         showFasterRouteOnMap(!_offRoute && !_rerouting ? fasterAlternative() : nil)
         labelAlternatives(show: !_offRoute && !_rerouting)
         tagNextTurn(progress)
@@ -257,95 +243,8 @@ extension NavigationFactory {
     }
 
     func navState(for progress: RouteProgress) -> [String: Any] {
-        var state: [String: Any] = [
-            "distanceRemaining": progress.distanceRemaining,
-            "durationRemaining": progress.durationRemaining,
-            "etaEpochMs": (Date().timeIntervalSince1970 + progress.durationRemaining) * 1000,
-            "offRoute": _offRoute,
-            "rerouting": _rerouting,
-            "arrived": progress.isFinalLeg && progress.currentLegProgress.userHasArrivedAtWaypoint,
-        ]
-
-        let legProgress = progress.currentLegProgress
-        let stepProgress = legProgress.currentStepProgress
-        state["distanceToManeuver"] = stepProgress.distanceRemaining
-
-        if let banner = stepProgress.currentVisualInstruction {
-            var maneuver = maneuverJson(banner.primaryInstruction)
-            if let secondary = banner.secondaryInstruction?.text, !secondary.isEmpty {
-                maneuver["secondaryText"] = secondary
-            }
-            state["maneuver"] = maneuver
-
-            if let tertiary = banner.tertiaryInstruction {
-                let lanes = lanesJson(tertiary)
-                if lanes.isEmpty {
-                    state["then"] = maneuverJson(tertiary)
-                } else {
-                    state["lanes"] = lanes
-                }
-            }
-        } else if let upcoming = legProgress.upcomingStep {
-            var maneuver: [String: Any] = ["type": upcoming.maneuverType.rawValue]
-            if let direction = upcoming.maneuverDirection {
-                maneuver["modifier"] = direction.rawValue
-            }
-            if let name = upcoming.names?.first {
-                maneuver["text"] = name
-            }
-            state["maneuver"] = maneuver
-        }
-
-        if let limit = legProgress.currentSpeedLimit {
-            let metric = _voiceUnits != "imperial"
-            let unit: UnitSpeed = metric ? .kilometersPerHour : .milesPerHour
-            let value = limit.converted(to: unit).value
-            if value.isFinite, value > 0 {
-                state["speedLimit"] = Int(value.rounded())
-                state["speedLimitUnit"] = metric ? "km/h" : "mph"
-            }
-        }
-
-        if let location = _lastKnownLocation {
-            state["latitude"] = location.coordinate.latitude
-            state["longitude"] = location.coordinate.longitude
-            if location.course >= 0 { state["bearing"] = location.course }
-            if location.speed >= 0 { state["speed"] = location.speed }
-        }
-
-        // The navigator keeps ticking when fixes stop, so the host needs
-        // to be told how old the last real one is.
-        if let at = _lastRawFixAt {
-            state["fixAgeSeconds"] = max(0, Date().timeIntervalSince(at))
-        }
-
-        if !_offRoute, !_rerouting, let alternative = fasterAlternative() {
-            state["fasterRoute"] = ["savingSeconds": -alternative.expectedTravelTimeDelta]
-        }
-        return state
-    }
-
-    private func maneuverJson(_ instruction: VisualInstruction) -> [String: Any] {
-        var json: [String: Any] = [:]
-        if let type = instruction.maneuverType { json["type"] = type.rawValue }
-        if let direction = instruction.maneuverDirection { json["modifier"] = direction.rawValue }
-        if let text = instruction.text, !text.isEmpty { json["text"] = text }
-        return json
-    }
-
-    private func lanesJson(_ instruction: VisualInstruction) -> [[String: Any]] {
-        var lanes: [[String: Any]] = []
-        for component in instruction.components {
-            guard case let .lane(indications, isUsable, preferredDirection) = component else { continue }
-            var lane: [String: Any] = [
-                "indications": indications.descriptions,
-                "valid": isUsable,
-            ]
-            if let preferred = preferredDirection {
-                lane["active"] = preferred.rawValue
-            }
-            lanes.append(lane)
-        }
-        return lanes
+        return guidance.navState(for: progress,
+                                 router: _navigationViewController?.navigationService.router,
+                                 metric: _voiceUnits != "imperial")
     }
 }

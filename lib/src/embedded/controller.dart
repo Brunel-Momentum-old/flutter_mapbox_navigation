@@ -143,6 +143,30 @@ class MapBoxNavigationViewController {
     return success as bool?;
   }
 
+  /// Shows the shared trip (`MapBoxTrip`) on this view. From then on the
+  /// view's own calls and events are about that trip, [finishNavigation]
+  /// ends it, and closing the view leaves it running.
+  ///
+  /// Completes with false when no shared trip is running, or where shared
+  /// trips are not supported.
+  Future<bool> attachToTrip() async {
+    _listenForRouteEvents();
+    return _tripCall('attachToTrip');
+  }
+
+  /// Takes the shared trip off this view and leaves it running. Completes
+  /// with false when the view was not attached.
+  Future<bool> detachFromTrip() => _tripCall('detachFromTrip');
+
+  /// A platform without shared trips does not know these calls.
+  Future<bool> _tripCall(String method) async {
+    try {
+      return await _methodChannel.invokeMethod<Object?>(method) == true;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
   /// Silences or restores spoken instructions.
   Future<void> setMuted({required bool muted}) =>
       _methodChannel.invokeMethod<void>('setMuted', {'muted': muted});

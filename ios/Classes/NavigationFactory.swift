@@ -37,6 +37,17 @@ public class NavigationFactory : NSObject, FlutterStreamHandler
         return nil
     }
 
+    /// What is known about the page's own trip — see TripGuidance.swift.
+    private let ownGuidance = TripGuidance()
+    /// The shared trip's, while this page is attached to it.
+    var sharedGuidance: TripGuidance?
+    var guidance: TripGuidance { sharedGuidance ?? ownGuidance }
+
+    public override init() {
+        super.init()
+        ownGuidance.onChange = { [weak self] in self?.emitNavState() }
+    }
+
     var _navigationViewController: NavigationViewController? = nil
     var _eventSink: FlutterEventSink? = nil
     
@@ -50,7 +61,10 @@ public class NavigationFactory : NSObject, FlutterStreamHandler
     var _routes: [Route]?
     var _wayPointOrder = [Int:Waypoint]()
     var _wayPoints = [Waypoint]()
-    var _lastKnownLocation: CLLocation?
+    var _lastKnownLocation: CLLocation? {
+        get { guidance.lastKnownLocation }
+        set { guidance.lastKnownLocation = newValue }
+    }
     
     var _options: NavigationRouteOptions?
     var _simulateRoute = false
@@ -136,27 +150,24 @@ public class NavigationFactory : NSObject, FlutterStreamHandler
 
     /// How much faster an alternative has to be before it is offered.
     /// The host may change it (`setFasterRouteMinimumSaving`).
-    var _fasterRouteMinimumSaving: TimeInterval = defaultFasterRouteMinimumSaving
-    var _offRoute = false
-    var _lastRawFixAt: Date?
-    var _guidanceStartedAt: Date?
-
-    /// This trip began with the navigator still standing where the last
-    /// one ended, and it has not yet taken in where the driver is.
-    var _navigatorBehind = false
-    /// The trip's route is to be set again once the navigator has the
-    /// phone's position. Outlives `_navigatorBehind`: the host stops being
-    /// kept waiting after a few seconds, the route still gets set.
-    var _routeNeedsSettingAgain = false
-    var _noRerouteUntil: Date?
-    /// When re-routes were first held back because the navigator and the
-    /// phone disagree about where the driver is.
-    var _rerouteHeldSince: Date?
+    var _fasterRouteMinimumSaving: TimeInterval {
+        get { guidance.fasterRouteMinimumSaving }
+        set { guidance.fasterRouteMinimumSaving = newValue }
+    }
+    var _offRoute: Bool {
+        get { guidance.offRoute }
+        set { guidance.offRoute = newValue }
+    }
+    var _rerouting: Bool {
+        get { guidance.rerouting }
+        set { guidance.rerouting = newValue }
+    }
+    var _lastProgress: RouteProgress? {
+        get { guidance.lastProgress }
+        set { guidance.lastProgress = newValue }
+    }
     var _routeLook = "normal"
-    var _rerouting = false
-    var _declinedAlternatives = Set<AlternativeRoute.ID>()
-    var _lastProgress: RouteProgress?
-    
+
     func addWayPoints(arguments: NSDictionary?, result: @escaping FlutterResult)
     {
 
@@ -259,6 +270,17 @@ public class NavigationFactory : NSObject, FlutterStreamHandler
                 }
                 else
                 {
+                    if isUpdatingWaypoints {
+                        // The stops of a shared trip are not this page's to
+                        // change, and the service made below would be a
+                        // second one beside it.
+                        if TripSession.shared.isGuiding {
+                            flutterResult("failed to add stop")
+                            return
+                        }
+                    } else {
+                        TripSession.shared.pageWillStartTrip(strongSelf)
+                    }
                     let navigationService = MapboxNavigationService(routeResponse: response, routeIndex: 0, routeOptions: strongSelf._options!, simulating: simulationMode)
                     var dayStyle = CustomDayStyle()
                     if(strongSelf._mapStyleUrlDay != nil){
@@ -279,6 +301,7 @@ public class NavigationFactory : NSObject, FlutterStreamHandler
                         }
                     }
                     else {
+                        TripSession.shared.pageDidStartTrip(navigationService, page: strongSelf)
                         strongSelf.startNavigation(routeResponse: response, options: strongSelf._options!, navOptions: navigationOptions)
                     }
                 }
@@ -416,10 +439,11 @@ public class NavigationFactory : NSObject, FlutterStreamHandler
     /// navigation sessions"), with the navigator still on the old route:
     /// the driver was at once "off route" and was re-routed from where
     /// the last trip ended. The route controller is told to finish now.
-    static func finish(_ service: NavigationService) {
+    static func finish(_ service: NavigationService, feedback: EndOfRouteFeedback? = nil) {
         navTrace("trip finished")
-        service.endNavigation(feedback: nil)
+        service.endNavigation(feedback: feedback)
         service.router.finishRouting()
+        TripSession.shared.pageTripFinished(service)
     }
 
     /// Lets go of everything that belongs to the trip's map, which has
@@ -463,6 +487,14 @@ public class NavigationFactory : NSObject, FlutterStreamHandler
         _lastTickLocation = nil
         _mapAwakeUntil = Date.distantPast
         _frameTrace?.stopWatching("nav")
+    }
+
+    /// Another trip is taking this page's place; there is only ever one.
+    /// Another page's start says nothing, as a second start on the same
+    /// page never has. A shared trip can begin with this page on screen,
+    /// so then its host is told.
+    func tripTakenOver(byPage: Bool) {
+        endNavigation(result: nil)
     }
 
     func endNavigation(result: FlutterResult?)
@@ -611,22 +643,16 @@ public class NavigationFactory : NSObject, FlutterStreamHandler
 extension NavigationFactory : NavigationViewControllerDelegate {
     //MARK: NavigationViewController Delegates
     public func navigationViewController(_ navigationViewController: NavigationViewController, didUpdate progress: RouteProgress, with location: CLLocation, rawLocation: CLLocation) {
-        _lastKnownLocation = location
-        _lastRawFixAt = rawLocation.timestamp
-        settleNavigator(navigationViewController, at: location, phone: rawLocation)
-        // A re-route that fails, or that the navigator drops, tells nobody
-        // it is over. A driver back on the route was left "off route" for
-        // the rest of the trip: the route hidden, no door view.
-        if (_offRoute || _rerouting), navigationViewController.navigationService.router.userIsOnRoute(location) {
-            _offRoute = false
-            _rerouting = false
-        }
+        guidance.take(location: location,
+                      rawLocation: rawLocation,
+                      router: navigationViewController.navigationService.router,
+                      voice: navigationViewController.voiceController)
         navTrace("tick lat=\(String(format: "%.5f", location.coordinate.latitude)) lng=\(String(format: "%.5f", location.coordinate.longitude)) course=\(Int(location.course)) speed=\(String(format: "%.1f", location.speed)) rawOffset=\(Int(location.distance(from: rawLocation))) rawAge=\(String(format: "%.1f", Date().timeIntervalSince(rawLocation.timestamp))) remaining=\(Int(progress.distanceRemaining)) toManeuver=\(Int(progress.currentLegProgress.currentStepProgress.distanceRemaining)) offRoute=\(_offRoute) rerouting=\(_rerouting) cam=\(String(describing: navigationViewController.navigationMapView?.navigationCamera.state)) camBearing=\(Int(navigationViewController.navigationMapView?.mapView.cameraState.bearing ?? -1))")
         _distanceRemaining = progress.distanceRemaining
         _durationRemaining = progress.durationRemaining
         sendEvent(eventType: MapBoxEventType.navigation_running)
         //_currentLegDescription =  progress.currentLeg.description
-        if(_eventSink != nil && !_navigatorBehind && _progressEvents)
+        if(_eventSink != nil && !guidance.navigatorBehind && _progressEvents)
         {
             let jsonEncoder = JSONEncoder()
             
@@ -682,8 +708,8 @@ extension NavigationFactory : NavigationViewControllerDelegate {
     }
     
     public func navigationViewController(_ navigationViewController: NavigationViewController, shouldRerouteFrom location: CLLocation) -> Bool {
-        guard mayReroute(from: location) else {
-            navTrace("off route ignored: navigator \(_lastKnownLocation.map { String(Int($0.distance(from: location))) } ?? "?") m from the phone, behind=\(_navigatorBehind)")
+        guard guidance.mayReroute(from: location) else {
+            navTrace("off route ignored: navigator \(_lastKnownLocation.map { String(Int($0.distance(from: location))) } ?? "?") m from the phone, behind=\(guidance.navigatorBehind)")
             return false
         }
         if !_offRoute {
@@ -693,91 +719,6 @@ extension NavigationFactory : NavigationViewControllerDelegate {
             emitNavState()
         }
         return _shouldReRoute
-    }
-
-    // MARK: A navigator that starts a trip somewhere else
-
-    /// The navigator outlives a trip, and keeps the position the last one
-    /// ended at. At the start of the next trip it still stands there for
-    /// a second or two. Two things went wrong with that:
-    ///
-    /// - It called the driver off route and asked for a new route from
-    ///   that old spot, with the jump to the real position read as the
-    ///   way they were driving. The trip then did not start where the
-    ///   driver was, or set off the wrong way round the block, and the
-    ///   route stuck whenever it happened to pass them.
-    /// - Where the new route ran through the old spot, the navigator
-    ///   took the driver to be that far along it already, and stayed
-    ///   there.
-    ///
-    /// So while the navigator is behind, no re-route is allowed; and the
-    /// moment it has the phone's position, the trip's own route is set
-    /// again, which makes the navigator place the driver on it afresh.
-    func settleNavigator(_ navigationViewController: NavigationViewController, at navigator: CLLocation, phone: CLLocation) {
-        let behind = navigator.distance(from: phone) > Self.navigatorSlack(for: phone)
-        if _guidanceStartedAt == nil {
-            let started = Date()
-            _guidanceStartedAt = started
-            _navigatorBehind = behind
-            _routeNeedsSettingAgain = behind
-            if behind {
-                navTrace("trip starts with the navigator \(Int(navigator.distance(from: phone))) m from the phone")
-                // It catches up within a few fixes. If the fixes never
-                // come, the host is not left waiting for it for ever.
-                DispatchQueue.main.asyncAfter(deadline: .now() + Self.navigatorCatchUpLimit) { [weak self] in
-                    guard let self = self, self._navigatorBehind, self._guidanceStartedAt == started else { return }
-                    navTrace("navigator still behind after \(Int(Self.navigatorCatchUpLimit)) s: reporting it as it is")
-                    self._navigatorBehind = false
-                    self.emitNavState()
-                }
-            }
-            return
-        }
-        guard !behind else { return }
-        _navigatorBehind = false
-        guard _routeNeedsSettingAgain else { return }
-        _routeNeedsSettingAgain = false
-        // A moment for the navigator to take the route in again before a
-        // re-route may be asked for.
-        _noRerouteUntil = Date().addingTimeInterval(3)
-        let router = navigationViewController.navigationService.router
-        let voice = navigationViewController.voiceController
-        let dings = voice?.playRerouteSound ?? true
-        // Setting the same route again is not a re-route to tell the
-        // driver about.
-        voice?.playRerouteSound = false
-        navTrace("navigator has the phone's position: route set again")
-        router.updateRoute(with: router.indexedRouteResponse, routeOptions: nil) { [weak voice] _ in
-            voice?.playRerouteSound = dings
-        }
-    }
-
-    /// Longest the host is kept waiting for the navigator to catch up.
-    static let navigatorCatchUpLimit: TimeInterval = 6
-
-    /// How far the navigator's position may sit from the phone's fix and
-    /// still be the same place: the fix's error, and the second of travel
-    /// the navigator looks ahead by.
-    static func navigatorSlack(for fix: CLLocation) -> CLLocationDistance {
-        return max(25, fix.horizontalAccuracy * 2) + 1.5 * max(0, fix.speed)
-    }
-
-    /// Longest a re-route is held back because the navigator and the
-    /// phone disagree. Past this the driver needs a route more than the
-    /// route needs to be from exactly the right spot.
-    static let rerouteHoldLimit: TimeInterval = 10
-
-    func mayReroute(from fix: CLLocation) -> Bool {
-        guard let navigator = _lastKnownLocation else { return false }
-        if let until = _noRerouteUntil, Date() < until { return false }
-        let agree = !_navigatorBehind && navigator.distance(from: fix) <= Self.navigatorSlack(for: fix)
-        if agree {
-            _rerouteHeldSince = nil
-            return true
-        }
-        let since = _rerouteHeldSince ?? Date()
-        _rerouteHeldSince = since
-        return Date().timeIntervalSince(since) >= Self.rerouteHoldLimit
     }
 
     public func navigationViewController(_ navigationViewController: NavigationViewController, willRerouteFrom location: CLLocation?) {

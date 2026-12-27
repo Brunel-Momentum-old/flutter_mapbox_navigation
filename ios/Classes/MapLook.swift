@@ -761,7 +761,9 @@ extension NavigationFactory {
     /// takes longer).
     func announceRouteSwitch(_ alternative: AlternativeRoute) {
         let saved = Int((-alternative.expectedTravelTimeDelta).rounded())
-        sendEvent(eventType: MapBoxEventType.route_switched, data: "{\"secondsSaved\":\(saved)}")
+        let data = "{\"secondsSaved\":\(saved)}"
+        sendEvent(eventType: MapBoxEventType.route_switched, data: data)
+        if sharedGuidance != nil { TripSession.shared.publish(.route_switched, data: data) }
         _alternativeTipsKey = nil
         emitNavState()
     }
