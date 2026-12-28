@@ -174,6 +174,7 @@ final class TripGuidance {
             "etaEpochMs": (Date().timeIntervalSince1970 + progress.durationRemaining) * 1000,
             "offRoute": offRoute,
             "rerouting": rerouting,
+            "legsRemaining": max(progress.route.legs.count - 1 - progress.legIndex, 0),
             "arrived": progress.isFinalLeg && progress.currentLegProgress.userHasArrivedAtWaypoint,
         ]
 

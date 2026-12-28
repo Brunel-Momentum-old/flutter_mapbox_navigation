@@ -106,6 +106,7 @@ class NavState {
     this.rerouting = false,
     this.fasterRoute,
     this.arrived = false,
+    this.legsRemaining,
     this.latitude,
     this.longitude,
     this.bearing,
@@ -163,6 +164,7 @@ class NavState {
             )
           : null,
       arrived: json['arrived'] == true,
+      legsRemaining: _num(json['legsRemaining'])?.round(),
       latitude: _num(json['latitude'])?.toDouble(),
       longitude: _num(json['longitude'])?.toDouble(),
       bearing: _num(json['bearing'])?.toDouble(),
@@ -205,6 +207,11 @@ class NavState {
   final NavFasterRoute? fasterRoute;
 
   final bool arrived;
+
+  /// How many places of the trip come after the one driven to now: 0 on
+  /// the way to the destination, 1 while one more stop comes first. Null
+  /// from a native side that does not say.
+  final int? legsRemaining;
 
   /// The matched location guidance is running on.
   final double? latitude;

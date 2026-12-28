@@ -1410,6 +1410,13 @@ open class TurnByTurn(
                 state.put("fixAgeSeconds", (SystemClock.elapsedRealtime() - it) / 1000.0)
             }
             state.put("arrived", this.arrived)
+            // Not said when either half is unknown: 0 means "on the way to
+            // the destination", and the host acts on it.
+            val legCount = progress.navigationRoute.directionsRoute.legs()?.size
+            val legIndex = progress.currentLegProgress?.legIndex
+            if (legCount != null && legIndex != null) {
+                state.put("legsRemaining", maxOf(legCount - 1 - legIndex, 0))
+            }
 
             progress.currentLegProgress?.currentStepProgress?.let {
                 state.put("distanceToManeuver", it.distanceRemaining.toDouble())

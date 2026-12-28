@@ -113,6 +113,12 @@ void main() {
   });
 
   group('RouteEvent', () {
+    test('says how many places come after this one, or nothing', () {
+      expect(NavState.tryParse(full)!.legsRemaining, isNull);
+      final first = NavState.tryParse({...full, 'legsRemaining': 1})!;
+      expect(first.legsRemaining, 1);
+    });
+
     test('nav_state event carries a NavState', () {
       final event = RouteEvent.fromJson(
         const {'eventType': 'nav_state', 'data': full},

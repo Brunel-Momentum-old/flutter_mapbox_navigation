@@ -50,6 +50,9 @@ final class CarMapViewController: UIViewController {
     var address: [String] = [] { didSet { if address != oldValue { drawSigns() } } }
     var doorNumber: String?
     private var limit: CarSpeedSign.Limit?
+    /// Where the driver goes first, and what comes after. Shown until the
+    /// last leg.
+    var via: [String] = [] { didSet { if via != oldValue { drawSigns() } } }
     private var door = CarDoor()
     /// The map has come in close for the door.
     private var doorShown = false
@@ -140,6 +143,7 @@ final class CarMapViewController: UIViewController {
     private func drawSigns() {
         let driving = progress != nil && camera != .stops
         speedSign.limit = driving ? limit : nil
+        if driving, !via.isEmpty { return addressCard.lines = via }
         guard driving, door.isOn, !address.isEmpty else { return addressCard.lines = [] }
         var lines = [address[0]]
         let rest = Array(address.dropFirst()) + (doorSide.map { ["on your \($0)"] } ?? [])
@@ -355,7 +359,13 @@ final class CarMapViewController: UIViewController {
         pin.image = .init(image: NavigationFactory.destinationPinImage(pointing: direction != nil),
                           name: direction != nil ? "car-destination-arrow" : "car-destination-dot")
         pin.iconRotate = direction ?? 0
-        pins?.annotations = [pin]
+        // A stop on the way has a dot of its own.
+        let between = progress?.route.legs.dropLast().compactMap { $0.steps.last } ?? []
+        pins?.annotations = [pin] + between.map {
+            var dot = PointAnnotation(coordinate: $0.maneuverLocation)
+            dot.image = .init(image: NavigationFactory.destinationPinImage(pointing: false), name: "car-destination-dot")
+            return dot
+        }
     }
 
     // MARK: Camera
