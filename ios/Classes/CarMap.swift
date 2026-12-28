@@ -14,7 +14,7 @@ import UIKit
 @available(iOS 14.0, *)
 @MainActor
 final class CarMapViewController: UIViewController {
-    enum Camera { case following, overview }
+    enum Camera { case following, overview, stops }
 
     private(set) var camera = Camera.following
     /// The driver has set the zoom. The map goes on following them.
@@ -37,6 +37,33 @@ final class CarMapViewController: UIViewController {
     private var lastFrameAt = Date()
     private var movingSince: Date?
 
+    private let speedSign = CarSpeedSign()
+    private let addressCard = CarAddressCard()
+
+    /// The driver's own choice on the phone: the pin, or the truck.
+    var marker = DriverMarker() { didSet { if marker != oldValue, isViewLoaded { applyMarker() } } }
+    private let truck = TruckLocationFeed()
+    private var truckLayers = 0
+    private var truckWatch: Cancelable?
+
+    /// What to say of the stop driven to, and the number on its door.
+    var address: [String] = [] { didSet { if address != oldValue { drawSigns() } } }
+    var doorNumber: String?
+    private var limit: CarSpeedSign.Limit?
+    private var door = CarDoor()
+    /// The map has come in close for the door.
+    private var doorShown = false
+    private var doorLit = false
+    private var doorTries = 0
+    private var doorPoints: PointAnnotationManager?
+    private var doorRing: PolygonAnnotationManager?
+    private var houseNumbers: String?
+
+    private(set) var stops: [CarMapStop] = []
+    private var stopsLine: [CLLocationCoordinate2D] = []
+    private var stopPins: PointAnnotationManager?
+    private var stopLines: PolylineAnnotationManager?
+
     private static let idleZoom: CGFloat = 14.5
     private static let zooms: ClosedRange<CGFloat> = 11...18
 
@@ -54,9 +81,7 @@ final class CarMapViewController: UIViewController {
         view.isUserInteractionEnabled = false
         map.mapView.ornaments.options.compass.visibility = .hidden
 
-        let puck = PacedPuckView(frame: CGRect(x: 0, y: 0, width: 75, height: 75))
-        HostMapColor.style(puck)
-        map.userLocationStyle = .courseView(puck)
+        applyMarker()
         map.routeLineTracksTraversal = true
         map.showsRelativeDurationOnContinuousAlternativeRoutes = false
         MapPower.setRate(MapPower.moving, on: map.mapView)
@@ -64,21 +89,101 @@ final class CarMapViewController: UIViewController {
         map.mapView.mapboxMap.onEvery(event: .styleLoaded) { [weak self] _ in
             self?.styleReady = true
             self?.map.localizeLabels()
+            self?.truck.refresh()
             self?.drawRoute()
+            self?.drawStops()
         }
         map.mapView.mapboxMap.onEvery(event: .renderFrameFinished) { [weak self] _ in self?.lastFrameAt = Date() }
         loadStyle()
         restCamera()
         attachMap()
+        addSigns()
     }
 
     private func attachMap() {
         map.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(map)
+        // Under the signs, also when it is put back (`keepDrawing`).
+        view.insertSubview(map, at: 0)
         NSLayoutConstraint.activate([
             map.topAnchor.constraint(equalTo: view.topAnchor), map.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             map.leadingAnchor.constraint(equalTo: view.leadingAnchor), map.trailingAnchor.constraint(equalTo: view.trailingAnchor),
         ])
+    }
+
+    /// Beside Apple's panels: they come off the safe area.
+    private func addSigns() {
+        let safe = view.safeAreaLayoutGuide
+        for sign in [speedSign, addressCard] {
+            sign.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(sign)
+        }
+        let start = addressCard.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: 8)
+        start.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            speedSign.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 8),
+            speedSign.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -8),
+            addressCard.topAnchor.constraint(equalTo: safe.topAnchor, constant: 8),
+            addressCard.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -8),
+            addressCard.widthAnchor.constraint(lessThanOrEqualToConstant: 300), start,
+        ])
+    }
+
+    /// Nil hides the sign: no limit known, or nobody knows where we are.
+    func show(limit: CarSpeedSign.Limit?) {
+        self.limit = limit
+        drawSigns()
+    }
+
+    private func drawSigns() {
+        let driving = progress != nil && camera != .stops
+        speedSign.limit = driving ? limit : nil
+        guard driving, door.isOn, !address.isEmpty else { return addressCard.lines = [] }
+        var lines = [address[0]]
+        let rest = Array(address.dropFirst()) + (doorSide.map { ["on your \($0)"] } ?? [])
+        if !rest.isEmpty { lines.append(rest.joined(separator: " · ")) }
+        addressCard.lines = lines
+    }
+
+    // MARK: The driver's marker
+
+    private func applyMarker() {
+        truckWatch?.cancel()
+        truckWatch = nil
+        if let style = marker.style {
+            if let location = location { truck.push(location) }
+            map.mapView.location.overrideLocationProvider(with: truck)
+            map.userLocationStyle = style
+            truckLayers = 0
+            truckWatch = map.mapView.mapboxMap.onEvery(event: .mapLoadingError) { [weak self] event in
+                // The model would not load: the pin, never no marker.
+                let message = "\(event.payload.error)".lowercased()
+                guard let self = self, self.marker.truck, event.payload.sourceId == "puck-model-source"
+                    || message.contains("gltf") || message.contains("model") else { return }
+                NSLog("flutter_mapbox_navigation: the car's truck failed (\(message)); using the pin")
+                self.marker.truck = false
+            }
+        } else {
+            let puck = PacedPuckView(frame: CGRect(x: 0, y: 0, width: 75, height: 75))
+            HostMapColor.style(puck)
+            map.userLocationStyle = .courseView(puck)
+            if let location = location { map.moveUserLocation(to: location) }
+        }
+        MapPower.quietLocation(of: map)
+    }
+
+    private func moveMarker(to location: CLLocation, animated: Bool) {
+        map.moveUserLocation(to: location, animated: animated)
+        guard marker.showsTruck else { return }
+        truck.push(location)
+        // Back on top of whatever was drawn since, only when layers came or
+        // went.
+        let style = map.mapView.mapboxMap.style
+        let layers = style.allLayerIdentifiers
+        guard layers.count != truckLayers else { return }
+        truckLayers = layers.count
+        if layers.last?.id != NavigationFactory.truckLayerId, style.layerExists(withId: NavigationFactory.truckLayerId) {
+            try? style.moveLayer(withId: NavigationFactory.truckLayerId, to: .default)
+        }
     }
 
     // MARK: Look
@@ -91,6 +196,9 @@ final class CarMapViewController: UIViewController {
 
     private func loadStyle() {
         styleReady = false
+        houseNumbers = nil
+        doorLit = false
+        doorTries = 0
         HostMapColor.style(map, night: night)
         map.mapView.mapboxMap.style.uri = night ? .navigationNight : .navigationDay
     }
@@ -103,7 +211,8 @@ final class CarMapViewController: UIViewController {
         self.location = location
         MapPower.quietLocation(of: map)
         MapPower.setRate(MapPower.resting, on: map.mapView)
-        map.moveUserLocation(to: location, animated: idleShown != nil)
+        moveMarker(to: location, animated: idleShown != nil)
+        guard camera != .stops else { return idleShown = location }
         let options = CameraOptions(center: location.coordinate, padding: view.safeAreaInsets,
                                     zoom: Self.idleZoom, bearing: 0, pitch: 0)
         if idleShown == nil {
@@ -118,6 +227,7 @@ final class CarMapViewController: UIViewController {
     /// middle of what is left.
     override func viewSafeAreaInsetsDidChange() {
         super.viewSafeAreaInsetsDidChange()
+        if camera == .stops { return fitStops() }
         if progress == nil, let location = idleShown { showIdle(at: location) }
     }
 
@@ -136,7 +246,11 @@ final class CarMapViewController: UIViewController {
         self.progress = progress
         self.location = location ?? self.location
         heldZoom = nil
+        clearStops()
         camera = .following
+        leaveDoor()
+        door = CarDoor()
+        limit = nil
         stillTicks = 0
         let viewport = NavigationViewportDataSource(map.mapView, viewportDataSourceType: .active)
         // As on the phone: heading up, with the marker in one place.
@@ -146,7 +260,7 @@ final class CarMapViewController: UIViewController {
         // Until the first tick the new camera has nowhere to go.
         if let at = self.location ?? progress.route.shape?.coordinates.first.map({ CLLocation(latitude: $0.latitude, longitude: $0.longitude) }) {
             map.mapView.mapboxMap.setCamera(to: CameraOptions(center: at.coordinate, zoom: 15))
-            map.moveUserLocation(to: at)
+            moveMarker(to: at, animated: false)
         }
         MapPower.setRate(MapPower.moving, on: map.mapView)
         drawRoute()
@@ -159,9 +273,12 @@ final class CarMapViewController: UIViewController {
         self.progress = progress
         self.location = location
         MapPower.quietLocation(of: map)
-        map.moveUserLocation(to: location, animated: true)
+        moveMarker(to: location, animated: true)
         map.updateRouteLine(routeProgress: progress, coordinate: location.coordinate)
         drawArrow()
+        door.update(remaining: progress.distanceRemaining, finalLeg: progress.isFinalLeg)
+        updateDoor()
+        drawSigns()
         holdCamera()
         stillTicks = moved ? 0 : stillTicks + 1
         MapPower.setRate(stillTicks >= MapPower.stillTicksBeforeRest ? MapPower.resting : MapPower.moving, on: map.mapView)
@@ -177,9 +294,13 @@ final class CarMapViewController: UIViewController {
     func endTrip() {
         guard progress != nil else { return }
         progress = nil
+        leaveDoor()
+        door = CarDoor()
+        limit = nil
         stop = nil
         heldZoom = nil
-        camera = .following
+        if camera != .stops { camera = .following }
+        drawSigns()
         map.removeRoutes()
         map.removeArrow()
         arrowStep = nil
@@ -236,6 +357,7 @@ final class CarMapViewController: UIViewController {
 
     func showOverview() {
         guard progress != nil else { return }
+        leaveDoor()
         camera = .overview
         letGoOfZoom()
         map.navigationCamera.moveToOverview()
@@ -245,14 +367,173 @@ final class CarMapViewController: UIViewController {
         camera = .following
         letGoOfZoom()
         map.navigationCamera.follow()
+        updateDoor()
     }
 
     func zoom(by steps: CGFloat) {
+        if camera == .stops {
+            let zoom = min(max(map.mapView.cameraState.zoom + steps, 8), Self.zooms.upperBound)
+            map.mapView.camera.ease(to: CameraOptions(zoom: zoom), duration: 0.3)
+            return
+        }
+        // The driver's zoom, not the door's.
+        leaveDoor()
         guard progress != nil, camera == .following else { return }
         let zoom = (heldZoom ?? map.mapView.cameraState.zoom) + steps
         heldZoom = min(max(zoom, Self.zooms.lowerBound), Self.zooms.upperBound)
         viewport?.options.followingCameraOptions.zoomUpdatesAllowed = false
         holdCamera()
+    }
+
+    // MARK: At the door
+
+    private var doorSide: String? {
+        switch progress?.currentLegProgress.leg.steps.last?.maneuverDirection {
+        case .left, .sharpLeft, .slightLeft: return "left"
+        case .right, .sharpRight, .slightRight: return "right"
+        default:
+            guard let location = location, let stop = stop else { return nil }
+            return CarDoor.side(from: location, to: stop)
+        }
+    }
+
+    /// Every tick: the camera close in on the last of the road, the house
+    /// numbers, and the stop's building in green once the map has it.
+    private func updateDoor() {
+        guard door.isOn, camera == .following, heldZoom == nil, let location = location, let stop = stop else {
+            return leaveDoor()
+        }
+        if !doorShown {
+            doorShown = true
+            map.navigationCamera.stop()
+        }
+        let height = max(80, view.bounds.height - view.safeAreaInsets.top - view.safeAreaInsets.bottom)
+        let metres = location.distance(from: CLLocation(latitude: stop.latitude, longitude: stop.longitude))
+        var padding = view.safeAreaInsets
+        padding.top += height * 0.45
+        map.mapView.camera.ease(to: CameraOptions(
+            center: location.coordinate, padding: padding,
+            zoom: CarDoor.zoom(metres: metres, height: height * 0.6, latitude: location.coordinate.latitude),
+            bearing: location.course >= 0 ? location.course : nil, pitch: 20), duration: 1, curve: .linear, completion: nil)
+        guard styleReady else { return }
+        NavigationFactory.drawHouseNumbers(on: map.mapView, night: night, own: doorNumber, stop: stop, key: &houseNumbers)
+        guard !doorLit, doorTries < 12 else { return }
+        doorTries += 1
+        let tries = doorTries
+        map.highlightBuildings(at: [stop], in3D: false) { [weak self] found in
+            guard let self = self, self.doorShown else { return }
+            if found { self.doorLit = true }
+            self.markDoor(at: stop, ring: !found && tries >= 4)
+        }
+    }
+
+    /// The number on the house, and a green spot where the map has no
+    /// building to light.
+    private func markDoor(at stop: CLLocationCoordinate2D, ring: Bool) {
+        if doorRing == nil { doorRing = map.mapView.annotations.makePolygonAnnotationManager(id: "car-door-ring") }
+        if doorPoints == nil {
+            doorPoints = map.mapView.annotations.makePointAnnotationManager(id: "car-door-number")
+            doorPoints?.iconAllowOverlap = true
+        }
+        var spot = PolygonAnnotation(polygon: Polygon([NavigationFactory.circle(around: stop, radius: 15)]))
+        spot.fillColor = StyleColor(HostMapColor.buildingFill)
+        spot.fillOpacity = 0.55
+        spot.fillOutlineColor = StyleColor(HostMapColor.green)
+        doorRing?.annotations = ring ? [spot] : []
+        guard let number = doorNumber, !number.isEmpty else {
+            doorPoints?.annotations = []
+            return
+        }
+        var badge = PointAnnotation(coordinate: stop)
+        badge.image = .init(image: NavigationFactory.doorBadgeImage(label: number), name: "car-door-\(number)")
+        doorPoints?.annotations = [badge]
+    }
+
+    private func leaveDoor() {
+        guard doorShown else { return }
+        doorShown = false
+        doorLit = false
+        doorTries = 0
+        map.unhighlightBuildings()
+        doorPoints?.annotations = []
+        doorRing?.annotations = []
+        if progress != nil, camera == .following { map.navigationCamera.follow() }
+    }
+
+    // MARK: The whole route
+
+    /// Every stop, north up, with a trip running or not. A trip goes on
+    /// behind it.
+    func showStops(_ stops: [CarMapStop], line: [CLLocationCoordinate2D]) {
+        let first = camera != .stops
+        guard first || stops != self.stops || line.count != stopsLine.count else { return }
+        let moved = first || stops.map(\.number) != self.stops.map(\.number)
+        if first { leaveDoor() }
+        camera = .stops
+        letGoOfZoom()
+        map.navigationCamera.stop()
+        (self.stops, stopsLine) = (stops, line)
+        drawSigns()
+        drawStops()
+        if moved { fitStops() }
+    }
+
+    func hideStops() {
+        guard camera == .stops else { return }
+        clearStops()
+        camera = .following
+        if progress != nil {
+            recentre()
+            drawSigns()
+        } else if let location = location {
+            showIdle(at: location)
+        }
+    }
+
+    private func clearStops() {
+        (stops, stopsLine) = ([], [])
+        stopPins?.annotations = []
+        stopLines?.annotations = []
+    }
+
+    private func drawStops() {
+        guard styleReady, camera == .stops else { return }
+        if stopLines == nil { stopLines = map.mapView.annotations.makePolylineAnnotationManager(id: "car-stops-line") }
+        if stopPins == nil {
+            stopPins = map.mapView.annotations.makePointAnnotationManager(id: "car-stops")
+            stopPins?.iconAllowOverlap = true
+        }
+        if stopsLine.count > 1 {
+            var line = PolylineAnnotation(lineCoordinates: stopsLine)
+            line.lineColor = StyleColor(HostMapColor.route)
+            line.lineWidth = 4
+            line.lineOpacity = 0.75
+            stopLines?.annotations = [line]
+        } else {
+            stopLines?.annotations = []
+        }
+        // The next one last, on top of any it shares a corner with.
+        let order: [CarMapStop.State] = [.done, .open, .next]
+        stopPins?.annotations = order.flatMap { state in
+            stops.filter { $0.state == state }.reversed().map { stop in
+                var pin = PointAnnotation(coordinate: stop.coordinate)
+                pin.image = .init(image: stop.pin, name: stop.pinName)
+                return pin
+            }
+        }
+    }
+
+    private func fitStops() {
+        // What is left to do, and the driver; all of them once it is done.
+        let open = stops.filter { $0.state != .done }
+        var all = (open.isEmpty ? stops : open).map(\.coordinate)
+        guard !all.isEmpty else { return }
+        if let location = location { all.append(location.coordinate) }
+        var padding = view.safeAreaInsets
+        padding.top += 24; padding.left += 24; padding.bottom += 24; padding.right += 24
+        var options = map.mapView.mapboxMap.camera(for: all, padding: padding, bearing: 0, pitch: 0)
+        options.zoom = min(options.zoom ?? 13, 15.5)
+        map.mapView.camera.ease(to: options, duration: 0.8)
     }
 
     private var viewport: NavigationViewportDataSource? {
@@ -266,6 +547,7 @@ final class CarMapViewController: UIViewController {
 
     /// The camera where the driver asked for it, after the SDK's own update.
     private func holdCamera() {
+        guard camera != .stops, !doorShown else { return }
         // The SDK can drop its camera to idle with nobody touching the map.
         if map.navigationCamera.state == .idle {
             camera == .overview ? map.navigationCamera.moveToOverview() : map.navigationCamera.follow()

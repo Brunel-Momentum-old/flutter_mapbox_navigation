@@ -60,6 +60,46 @@ public final class CarDriving: NSObject {
     /// keeps that choice itself. It is already done when this is called.
     public var onMuteTapped: ((_ muted: Bool) -> Void)?
 
+    /// What the host knows and a trip does not carry. Kept across cars and
+    /// trips.
+    private var marker = DriverMarker()
+    private var place: (at: CLLocationCoordinate2D, lines: [String], number: String?)?
+    private var route: (stops: [CarMapStop], line: [CLLocationCoordinate2D])?
+
+    /// The driver's marker, in `setMarker`'s own arguments.
+    public func setMarker(_ arguments: NSDictionary?) {
+        marker = DriverMarker(arguments: arguments)
+        map?.marker = marker
+    }
+
+    /// The address of the stop at `at`: the street, then the unit. Shown
+    /// when a trip to it is close. Nil takes it away.
+    public func setAddress(at: CLLocationCoordinate2D?, lines: [String], number: String?) {
+        place = at.map { ($0, lines, number) }
+        applyPlace()
+    }
+
+    private func applyPlace() {
+        // By place, not by id: a stop keeps its place when the route is made
+        // again. Never the last stop's address on the way to the next.
+        let session = TripSession.shared
+        let end = session.navigationService == nil ? nil : session.request?.waypoints.last?.coordinate
+        let now = place.flatMap { place in end.map { place.at.distance(to: $0) < 60 } == true ? place : nil }
+        map?.doorNumber = now?.number
+        map?.address = now?.lines ?? []
+    }
+
+    /// The whole route on the map until told nil.
+    public func showStops(_ stops: [CarMapStop]?, line: [CLLocationCoordinate2D] = []) {
+        route = stops.map { ($0, line) }
+        applyStops()
+        drawButtons()
+    }
+
+    private func applyStops() {
+        if let route = route { map?.showStops(route.stops, line: route.line) } else { map?.hideStops() }
+    }
+
     public var isConnected: Bool { map != nil }
 
     private weak var window: UIWindow?
@@ -148,6 +188,7 @@ public final class CarDriving: NSObject {
         base.addChild(map)
         map.view.frame = base.view.bounds
         map.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        map.marker = marker
         base.view.addSubview(map.view)
         map.didMove(toParent: base)
         idle = CarIdleLocation { [weak map] in map?.showIdle(at: $0) }
@@ -193,6 +234,8 @@ public final class CarDriving: NSObject {
             }
         }
         if client == nil { idle?.set(on: true) }
+        applyPlace()
+        applyStops()
         refresh()
     }
 
@@ -232,6 +275,9 @@ public final class CarDriving: NSObject {
             if !arrived, !gps.lost, !now.rerouting, !now.offRoute, let faster = guidance.fasterAlternative(in: router) {
                 now.fasterRouteSavingSeconds = -faster.expectedTravelTimeDelta
             }
+            let known = !arrived && !gps.lost && !now.offRoute && !now.rerouting
+            map?.show(limit: known ? CarSpeedSign.Limit(progress.currentLegProgress.currentSpeedLimit,
+                                                        metric: session.request?.units != "imperial") : nil)
             if !arrived { drawPanel(progress, now, settling: guidance.navigatorBehind) }
         } else if session.state == .building {
             now.phase = .starting
@@ -273,10 +319,19 @@ public final class CarDriving: NSObject {
         /// The map is not where it goes by itself: the way back is shown.
         var away: Bool
         var zoom: Bool
+        /// The whole route is up: only the zoom.
+        var stops = false
     }
 
     private func drawButtons() {
         guard let template = template, let map = map else { return }
+        if map.camera == .stops {
+            let wanted = Buttons(muted: false, away: false, zoom: true, stops: true)
+            guard wanted != buttonsShown else { return }
+            buttonsShown = wanted
+            template.mapButtons = [button("plus") { $0.map?.zoom(by: 1) }, button("minus") { $0.map?.zoom(by: -1) }]
+            return
+        }
         guard state.phase == .driving || state.phase == .arrived else {
             buttonsShown = nil
             if !template.mapButtons.isEmpty { template.mapButtons = [] }

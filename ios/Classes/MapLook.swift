@@ -1258,13 +1258,18 @@ extension NavigationFactory {
     }
 
     private func addHouseNumbers(to mapView: MapView) {
+        Self.drawHouseNumbers(on: mapView, night: _nightMode, own: _doorView?.label, stop: _doorView?.coordinate, key: &_houseNumbersKey)
+    }
+
+    /// The car's map has them too. `key` is what the layer was last made
+    /// for, kept by whoever owns the map.
+    static func drawHouseNumbers(on mapView: MapView, night: Bool, own label: String?, stop: CLLocationCoordinate2D?, key made: inout String?) {
         let style = mapView.mapboxMap.style
         let layerId = "host-house-numbers"
         guard style.sourceExists(withId: "composite") else { return }
-        let own = (_doorView?.label ?? "").trimmingCharacters(in: .whitespaces)
-        let stop = _doorView?.coordinate
-        let key = "\(_nightMode)|\(own)|\(stop.map { "\($0.latitude),\($0.longitude)" } ?? "")"
-        if style.layerExists(withId: layerId), key != _houseNumbersKey {
+        let own = (label ?? "").trimmingCharacters(in: .whitespaces)
+        let key = "\(night)|\(own)|\(stop.map { "\($0.latitude),\($0.longitude)" } ?? "")"
+        if style.layerExists(withId: layerId), key != made {
             try? style.removeLayer(withId: layerId)
         }
         if !style.layerExists(withId: layerId) {
@@ -1274,7 +1279,7 @@ extension NavigationFactory {
             layer.minZoom = 16
             layer.textField = .expression(Exp(.get) { "house_num" })
             if !own.isEmpty, let stop = stop {
-                layer.filter = Self.notTheStopsNumber(own, at: stop)
+                layer.filter = notTheStopsNumber(own, at: stop)
             }
             layer.textSize = .expression(Exp(.interpolate) {
                 Exp(.linear)
@@ -1283,12 +1288,12 @@ extension NavigationFactory {
                 18; 16
             })
             layer.textPadding = .constant(1)
-            layer.textColor = .constant(StyleColor(_nightMode ? .white : HostMapColor.ink))
-            layer.textHaloColor = .constant(StyleColor(_nightMode ? HostMapColor.tip : .white))
+            layer.textColor = .constant(StyleColor(night ? .white : HostMapColor.ink))
+            layer.textHaloColor = .constant(StyleColor(night ? HostMapColor.tip : .white))
             layer.textHaloWidth = .constant(2)
             layer.textFont = .constant(["DIN Pro Bold", "Arial Unicode MS Bold"])
             guard (try? style.addLayer(layer)) != nil else { return }
-            _houseNumbersKey = key
+            made = key
         }
         // Above the lit building, whenever that arrives.
         let ids = style.allLayerIdentifiers.map { $0.id }
