@@ -38,6 +38,11 @@ final class CarMapViewController: UIViewController {
     private var movingSince: Date?
 
     private let speedSign = CarSpeedSign()
+    private let clear = UIView()
+    private weak var clearedWindow: UIWindow?
+    private var signsEdge: NSLayoutConstraint?
+    /// How far Apple's round buttons reach in from the right.
+    private(set) var buttonsWidth: CGFloat = 0
     private let addressCard = CarAddressCard()
 
     /// The driver's own choice on the phone: the pin, or the truck.
@@ -85,6 +90,7 @@ final class CarMapViewController: UIViewController {
         // A car's screen gives its touches to Apple's templates.
         view.isUserInteractionEnabled = false
         map.mapView.ornaments.options.compass.visibility = .hidden
+        placeMapMaker()
 
         applyMarker()
         map.routeLineTracksTraversal = true
@@ -115,22 +121,63 @@ final class CarMapViewController: UIViewController {
         ])
     }
 
-    /// Beside Apple's panels: they come off the safe area.
+    /// Top right, under Apple's buttons: they and its panels come off the safe
+    /// area. The speed limit keeps the corner until an address takes it.
     private func addSigns() {
         let safe = view.safeAreaLayoutGuide
-        for sign in [speedSign, addressCard] {
-            sign.translatesAutoresizingMaskIntoConstraints = false
-            view.addSubview(sign)
-        }
-        let start = addressCard.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: 8)
+        let signs = UIStackView(arrangedSubviews: [addressCard, speedSign])
+        signs.axis = .vertical
+        signs.alignment = .trailing
+        signs.spacing = 8
+        signs.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(signs)
+        let signsEdge = signs.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -8)
+        self.signsEdge = signsEdge
+        let start = signs.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: 8)
         start.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            speedSign.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 8),
-            // Clear of the map maker's name, which must stay readable.
-            speedSign.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -32),
-            addressCard.topAnchor.constraint(equalTo: safe.topAnchor, constant: 8),
-            addressCard.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -8),
+            signs.topAnchor.constraint(equalTo: safe.topAnchor, constant: 8),
+            signsEdge,
             addressCard.widthAnchor.constraint(lessThanOrEqualToConstant: 300), start,
+        ])
+    }
+
+    /// The map maker's name and its (i) must stay on the map: side by side in
+    /// the bottom right corner, on one line. The (i) is drawn at the bottom
+    /// middle of a box 44 wide.
+    private func placeMapMaker() {
+        var options = map.mapView.ornaments.options
+        options.attributionButton.position = .bottomTrailing
+        options.attributionButton.margins = CGPoint(x: buttonsWidth - 6, y: 5)
+        options.logo.position = .bottomTrailing
+        options.logo.margins = CGPoint(x: buttonsWidth + 33, y: 6)
+        map.mapView.ornaments.options = options
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        if let window = view.window as? CPWindow, clearedWindow !== window {
+            clearedWindow = window
+            keepClear(of: window.mapButtonSafeAreaLayoutGuide)
+        }
+        guard clear.superview != nil, clear.frame.width > 0 else { return }
+        let width = max(0, (view.safeAreaLayoutGuide.layoutFrame.maxX - clear.frame.maxX).rounded())
+        guard width != buttonsWidth, width < view.bounds.width / 2 else { return }
+        buttonsWidth = width
+        signsEdge?.constant = -8 - width
+        placeMapMaker()
+    }
+
+    /// Apple's round buttons come and go down the right edge. `clear` is the
+    /// map they leave free; it changing size lays this view out again.
+    func keepClear(of guide: UILayoutGuide) {
+        clear.removeFromSuperview()
+        clear.isHidden = true
+        clear.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(clear)
+        NSLayoutConstraint.activate([
+            clear.leadingAnchor.constraint(equalTo: guide.leadingAnchor), clear.topAnchor.constraint(equalTo: guide.topAnchor),
+            clear.trailingAnchor.constraint(equalTo: guide.trailingAnchor), clear.bottomAnchor.constraint(equalTo: guide.bottomAnchor),
         ])
     }
 
