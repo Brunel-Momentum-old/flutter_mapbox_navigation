@@ -116,6 +116,8 @@ public final class CarDriving: NSObject {
     private var tripId: UUID?
     private var joinedAt = Date()
     private var gps = CarGps()
+    private var speeding = CarSpeeding()
+    private let speedSound = CarSpeedSound()
     private var arrived = false
     private var clock: Timer?
     private var buttonsShown: Buttons?
@@ -249,6 +251,7 @@ public final class CarDriving: NSObject {
         client = nil
         tripId = nil
         gps = CarGps()
+        speeding = CarSpeeding()
         arrived = false
         map?.endTrip()
     }
@@ -276,8 +279,12 @@ public final class CarDriving: NSObject {
                 now.fasterRouteSavingSeconds = -faster.expectedTravelTimeDelta
             }
             let known = !arrived && !gps.lost && !now.offRoute && !now.rerouting
-            map?.show(limit: known ? CarSpeedSign.Limit(progress.currentLegProgress.currentSpeedLimit,
-                                                        metric: session.request?.units != "imperial") : nil)
+            let limit = known ? CarSpeedSign.Limit(progress.currentLegProgress.currentSpeedLimit,
+                                                   metric: session.request?.units != "imperial") : nil
+            if speeding.update(speed: guidance.lastKnownLocation?.speed ?? -1, limit: limit, at: Date()), !now.muted {
+                speedSound.play(beside: session.voiceController)
+            }
+            map?.show(limit: limit, over: speeding.isOver)
             map?.via = Self.viaLines(progress, request: session.request, known: known)
             if !arrived { drawPanel(progress, now, settling: guidance.navigatorBehind) }
         } else if session.state == .building {
@@ -289,25 +296,21 @@ public final class CarDriving: NSObject {
         drawButtons()
     }
 
-    /// "Tim Hortons · 2 min" over "Then Priya Raman · 1:51 PM", while a stop
-    /// on the way comes first. Apple's own panel has only the whole trip.
+    /// "Tim Hortons" over "2 min · then Priya Raman", while a stop on the
+    /// way comes first. Apple's own panel has the whole trip and its arrival.
     static func viaLines(_ progress: RouteProgress, request: TripRequest?, known: Bool) -> [String] {
         // From the end: a re-route leaves out what is behind the driver.
         let left = progress.route.legs.count - 1 - progress.legIndex
         guard left > 0, let points = request?.waypoints, points.count > left + 1 else { return [] }
         return viaLines(name: points[points.count - 1 - left].name, then: request?.destinationName ?? points.last?.name,
-                        seconds: known ? progress.currentLegProgress.durationRemaining : nil,
-                        arrival: known ? Date().addingTimeInterval(progress.durationRemaining) : nil)
+                        seconds: known ? progress.currentLegProgress.durationRemaining : nil)
     }
 
-    static func viaLines(name: String?, then: String?, seconds: TimeInterval?, arrival: Date?) -> [String] {
+    static func viaLines(name: String?, then: String?, seconds: TimeInterval?) -> [String] {
         guard let name = name else { return [] }
-        let first = [name, seconds.map { "\(max(1, Int(($0 / 60).rounded()))) min" }].compactMap { $0 }
-        let clock = DateFormatter()
-        clock.locale = Locale(identifier: "en_US")
-        clock.dateFormat = "h:mm a"
-        let next = then.map { ["Then \($0)", arrival.map(clock.string(from:))].compactMap { $0 } } ?? []
-        return [first.joined(separator: " · "), next.joined(separator: " · ")].filter { !$0.isEmpty }
+        let minutes = seconds.map { "\(max(1, Int(($0 / 60).rounded()))) min" }
+        let next = then.map { minutes == nil ? "Then \($0)" : "then \($0)" }
+        return [name, [minutes, next].compactMap { $0 }.joined(separator: " · ")].filter { !$0.isEmpty }
     }
 
     private func drawPanel(_ progress: RouteProgress, _ now: State, settling: Bool) {

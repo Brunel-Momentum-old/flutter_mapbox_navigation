@@ -34,6 +34,17 @@ final class CarSpeedSign: UIView {
         }
     }
 
+    /// Going faster than it: the sign turns red.
+    var isOver = false {
+        didSet {
+            guard isOver != oldValue else { return }
+            backgroundColor = isOver ? HostMapColor.stopSign : .white
+            layer.borderColor = (isOver ? UIColor.white : .black).cgColor
+            for label in [word, number, unit] { label.textColor = isOver ? .white : .black }
+        }
+    }
+
+    private let word = UILabel()
     private let number = UILabel()
     private let unit = UILabel()
 
@@ -44,7 +55,6 @@ final class CarSpeedSign: UIView {
         layer.borderColor = UIColor.black.cgColor
         layer.borderWidth = 2
         layer.cornerRadius = 7
-        let word = UILabel()
         word.text = "MAXIMUM"
         for (label, font) in [(word, UIFont.systemFont(ofSize: 8, weight: .bold)),
                               (number, .systemFont(ofSize: 25, weight: .heavy)),
@@ -77,12 +87,32 @@ final class CarSpeedSign: UIView {
 final class CarAddressCard: UIView {
     var lines: [String] = [] {
         didSet {
-            guard lines != oldValue else { return }
-            isHidden = lines.isEmpty
-            street.text = lines.first
-            rest.text = lines.dropFirst().joined(separator: " · ")
-            rest.isHidden = lines.count < 2
+            if lines != oldValue { fill() }
         }
+    }
+
+    /// All the room there is beside Apple's turn panel. What does not fit on
+    /// one line breaks at its dot.
+    var room: CGFloat = 300 {
+        didSet {
+            guard room != oldValue else { return }
+            width?.constant = min(300, max(0, room))
+            fill()
+        }
+    }
+
+    private var width: NSLayoutConstraint?
+    private static let sides: CGFloat = 29
+
+    private func fill() {
+        // Apple's round buttons can leave a sliver, for the few seconds they
+        // are up.
+        isHidden = lines.isEmpty || room < 110
+        for (label, text) in [(street, lines.first ?? ""), (rest, lines.dropFirst().joined(separator: " · "))] {
+            let full = (text as NSString).size(withAttributes: [.font: label.font as Any]).width
+            label.text = full > min(300, room) - Self.sides ? text.replacingOccurrences(of: " · ", with: "\n") : text
+        }
+        rest.isHidden = lines.count < 2
     }
 
     private let street = UILabel()
@@ -93,8 +123,8 @@ final class CarAddressCard: UIView {
         isHidden = true
         backgroundColor = HostMapColor.tip
         layer.cornerRadius = 10
-        street.font = .systemFont(ofSize: 18, weight: .bold)
-        rest.font = .systemFont(ofSize: 15, weight: .semibold)
+        street.font = .systemFont(ofSize: 17, weight: .bold)
+        rest.font = .systemFont(ofSize: 14, weight: .semibold)
         for label in [street, rest] {
             label.textColor = .white
             label.numberOfLines = 2
@@ -111,12 +141,15 @@ final class CarAddressCard: UIView {
         edge.translatesAutoresizingMaskIntoConstraints = false
         addSubview(edge)
         addSubview(stack)
+        let width = widthAnchor.constraint(lessThanOrEqualToConstant: room)
+        self.width = width
         NSLayoutConstraint.activate([
+            width,
             edge.widthAnchor.constraint(equalToConstant: 4),
-            edge.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            edge.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
             edge.topAnchor.constraint(equalTo: stack.topAnchor), edge.bottomAnchor.constraint(equalTo: stack.bottomAnchor),
-            stack.leadingAnchor.constraint(equalTo: edge.trailingAnchor, constant: 9),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -13),
+            stack.leadingAnchor.constraint(equalTo: edge.trailingAnchor, constant: 7),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
             stack.topAnchor.constraint(equalTo: topAnchor, constant: 8),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
         ])

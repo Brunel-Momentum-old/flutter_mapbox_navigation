@@ -25,7 +25,7 @@ final class CarMapViewController: UIViewController {
     private var night: Bool
     /// Nothing can be drawn on a style that is still on its way.
     private var styleReady = false
-    private var progress: RouteProgress?
+    private(set) var progress: RouteProgress?
     private var location: CLLocation?
     private var arrowStep: Int?
     private var pins: PointAnnotationManager?
@@ -133,25 +133,36 @@ final class CarMapViewController: UIViewController {
         view.addSubview(signs)
         let signsEdge = signs.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -8)
         self.signsEdge = signsEdge
-        let start = signs.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: 8)
-        start.priority = .defaultHigh
         NSLayoutConstraint.activate([
             signs.topAnchor.constraint(equalTo: safe.topAnchor, constant: 8),
             signsEdge,
-            addressCard.widthAnchor.constraint(lessThanOrEqualToConstant: 300), start,
         ])
     }
 
     /// The map maker's name and its (i) must stay on the map: side by side in
-    /// the bottom right corner, on one line. The (i) is drawn at the bottom
-    /// middle of a box 44 wide.
+    /// the bottom right corner, on one line. The (i) is somewhere in a box
+    /// of 44 by 44: at the bottom on a phone, in the middle on a car's screen.
     private func placeMapMaker() {
+        let box = map.mapView.ornaments.attributionButton
+        box.layoutIfNeeded()
+        let icon = Self.picture(in: box).map { $0.convert($0.bounds, to: box) } ?? CGRect(x: 11, y: 22, width: 22, height: 22)
         var options = map.mapView.ornaments.options
+        // The name is 21 high, 6 off the bottom.
+        let middle: CGFloat = 6 + 10.5
         options.attributionButton.position = .bottomTrailing
-        options.attributionButton.margins = CGPoint(x: buttonsWidth - 6, y: 5)
+        options.attributionButton.margins = CGPoint(x: buttonsWidth + 6 - (44 - icon.maxX), y: middle - (44 - icon.midY))
         options.logo.position = .bottomTrailing
-        options.logo.margins = CGPoint(x: buttonsWidth + 33, y: 6)
+        options.logo.margins = CGPoint(x: buttonsWidth + 6 + icon.width + 5, y: 6)
+        let now = map.mapView.ornaments.options
+        guard options.attributionButton.margins != now.attributionButton.margins || options.logo.margins != now.logo.margins
+            || now.logo.position != .bottomTrailing else { return }
         map.mapView.ornaments.options = options
+    }
+
+    static func picture(in view: UIView) -> UIImageView? {
+        if let image = view as? UIImageView, image.bounds.width > 0 { return image }
+        view.layoutIfNeeded()
+        return view.subviews.lazy.compactMap { picture(in: $0) }.first
     }
 
     override func viewDidLayoutSubviews() {
@@ -160,11 +171,15 @@ final class CarMapViewController: UIViewController {
             clearedWindow = window
             keepClear(of: window.mapButtonSafeAreaLayoutGuide)
         }
-        guard clear.superview != nil, clear.frame.width > 0 else { return }
-        let width = max(0, (view.safeAreaLayoutGuide.layoutFrame.maxX - clear.frame.maxX).rounded())
-        guard width != buttonsWidth, width < view.bounds.width / 2 else { return }
-        buttonsWidth = width
-        signsEdge?.constant = -8 - width
+        if clear.superview != nil, clear.frame.width > 0 {
+            let width = max(0, (view.safeAreaLayoutGuide.layoutFrame.maxX - clear.frame.maxX).rounded())
+            if width != buttonsWidth, width < view.bounds.width / 2 {
+                buttonsWidth = width
+                signsEdge?.constant = -8 - width
+            }
+        }
+        // Never under Apple's turn panel, which the safe area leaves out.
+        addressCard.room = view.safeAreaLayoutGuide.layoutFrame.width - buttonsWidth - 16
         placeMapMaker()
     }
 
@@ -182,8 +197,9 @@ final class CarMapViewController: UIViewController {
     }
 
     /// Nil hides the sign: no limit known, or nobody knows where we are.
-    func show(limit: CarSpeedSign.Limit?) {
+    func show(limit: CarSpeedSign.Limit?, over: Bool = false) {
         self.limit = limit
+        speedSign.isOver = over
         drawSigns()
     }
 
@@ -358,6 +374,7 @@ final class CarMapViewController: UIViewController {
         drawSigns()
         map.removeRoutes()
         map.removeArrow()
+        drawSignsOnRoad()
         arrowStep = nil
         pins?.annotations = []
         restCamera()
@@ -373,8 +390,15 @@ final class CarMapViewController: UIViewController {
         guard styleReady, let progress = progress else { return }
         map.updateRouteLine(routeProgress: progress, coordinate: location?.coordinate, shouldRedraw: true)
         arrowStep = nil
+        drawSignsOnRoad()
         drawArrow()
         drawPin()
+    }
+
+    /// Lights and stop signs along the way. Not over the whole route's pins.
+    private func drawSignsOnRoad() {
+        guard styleReady else { return }
+        CarRoadSigns.draw(camera == .stops ? [] : progress.map { CarRoadSigns.signs(on: $0.route) } ?? [], on: map.mapView)
     }
 
     private func drawArrow() {
@@ -566,6 +590,7 @@ final class CarMapViewController: UIViewController {
         pins?.annotations = []
         (self.stops, stopsLine) = (stops, line)
         drawSigns()
+        drawSignsOnRoad()
         drawStops()
         if moved { fitStops() }
     }
@@ -578,6 +603,7 @@ final class CarMapViewController: UIViewController {
             recentre()
             drawPin()
             drawSigns()
+            drawSignsOnRoad()
         } else if let location = location {
             showIdle(at: location)
         }
