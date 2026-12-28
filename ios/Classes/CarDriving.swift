@@ -118,6 +118,7 @@ public final class CarDriving: NSObject {
     private var gps = CarGps()
     private var speeding = CarSpeeding()
     private let speedSound = CarSpeedSound()
+    private var talkedAt = Date.distantPast
     private var arrived = false
     private var clock: Timer?
     private var buttonsShown: Buttons?
@@ -281,7 +282,10 @@ public final class CarDriving: NSObject {
             let known = !arrived && !gps.lost && !now.offRoute && !now.rerouting
             let limit = known ? CarSpeedSign.Limit(progress.currentLegProgress.currentSpeedLimit,
                                                    metric: session.request?.units != "imperial") : nil
-            if speeding.update(speed: guidance.lastKnownLocation?.speed ?? -1, limit: limit, at: Date()), !now.muted {
+            // The voice lets go of the music a second after it stops.
+            if session.voiceController?.speechSynthesizer.isSpeaking == true { talkedAt = Date() }
+            if speeding.update(speed: guidance.lastKnownLocation?.speed ?? -1, limit: limit,
+                               talking: Date().timeIntervalSince(talkedAt) < 1.5, at: Date()), !now.muted {
                 speedSound.play(beside: session.voiceController)
             }
             map?.show(limit: limit, over: speeding.isOver)

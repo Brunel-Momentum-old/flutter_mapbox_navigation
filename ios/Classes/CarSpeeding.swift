@@ -2,7 +2,7 @@ import AVFoundation
 import MapboxNavigation
 
 /// When the driver is over the limit: the sign goes red a little over it,
-/// and a soft sound plays once when they are well over and stay there.
+/// and three high beeps play once when they are well over and stay there.
 @available(iOS 14.0, *)
 struct CarSpeeding {
     /// In km/h over the limit. GPS is a few out either way.
@@ -23,8 +23,8 @@ struct CarSpeeding {
     private var soundAt = Date.distantPast
 
     /// True when the sound should play. `speed` in metres a second, negative
-    /// when not known.
-    mutating func update(speed: Double, limit: CarSpeedSign.Limit?, at now: Date) -> Bool {
+    /// when not known. While the directions are `talking` it waits for them.
+    mutating func update(speed: Double, limit: CarSpeedSign.Limit?, talking: Bool = false, at now: Date) -> Bool {
         if limit != self.limit {
             // Not the first one of a trip, which the driver is already in.
             if let old = self.limit, let new = limit, new.value < old.value { limitSince = now }
@@ -44,7 +44,7 @@ struct CarSpeeding {
         }
         let since = fastSince ?? now
         fastSince = since
-        guard !warned, now.timeIntervalSince(since) >= Self.holds, now.timeIntervalSince(limitSince) >= Self.grace,
+        guard !warned, !talking, now.timeIntervalSince(since) >= Self.holds, now.timeIntervalSince(limitSince) >= Self.grace,
               now.timeIntervalSince(soundAt) >= Self.quiet else { return false }
         warned = true
         soundAt = now
@@ -52,11 +52,13 @@ struct CarSpeeding {
     }
 }
 
-/// Two short soft notes, over whatever is playing and without pausing it.
+/// Three high beeps. Music is turned down for them, not paused, the same way
+/// as for the spoken directions.
 @available(iOS 14.0, *)
 final class CarSpeedSound: NSObject, AVAudioPlayerDelegate {
     private var player: AVAudioPlayer?
     private weak var voice: RouteVoiceController?
+    var isPlaying: Bool { player != nil }
 
     /// Says nothing while the directions are being spoken.
     func play(beside voice: RouteVoiceController?) {
@@ -64,10 +66,15 @@ final class CarSpeedSound: NSObject, AVAudioPlayerDelegate {
         self.voice = voice
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .voicePrompt, options: [.mixWithOthers])
+            try session.setCategory(.playback, mode: .voicePrompt, options: [.interruptSpokenAudioAndMixWithOthers, .duckOthers])
+            try session.setActive(true)
             let player = try AVAudioPlayer(data: Self.notes)
             player.delegate = self
-            guard player.play() else { return }
+            player.volume = 1
+            guard player.play() else {
+                try? session.setActive(false, options: .notifyOthersOnDeactivation)
+                return
+            }
             self.player = player
         } catch {
             NSLog("flutter_mapbox_navigation: no speed sound (\(error))")
@@ -84,13 +91,14 @@ final class CarSpeedSound: NSObject, AVAudioPlayerDelegate {
     static let notes: Data = {
         let rate = 22_050.0
         var samples: [Int16] = []
-        for (pitch, seconds) in [(784.0, 0.13), (0.0, 0.05), (659.0, 0.2)] {
+        // Silent at first, while the music goes down.
+        for (pitch, seconds) in [(0.0, 0.4), (2200.0, 0.16), (0.0, 0.09), (2200.0, 0.16), (0.0, 0.09), (2200.0, 0.3), (0.0, 0.1)] {
             let count = Int(rate * seconds)
             for i in 0..<count {
                 let at = Double(i) / rate
                 // Eased in and out, or each note clicks.
-                let ease = min(1, at / 0.01, (seconds - at) / 0.06)
-                samples.append(Int16(sin(2 * .pi * pitch * at) * max(0, ease) * 0.35 * Double(Int16.max)))
+                let ease = min(1, at / 0.005, (seconds - at) / 0.02)
+                samples.append(Int16(sin(2 * .pi * pitch * at) * max(0, ease) * 0.95 * Double(Int16.max)))
             }
         }
         var data = Data()
