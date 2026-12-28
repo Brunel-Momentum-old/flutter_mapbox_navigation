@@ -72,6 +72,12 @@ public final class CarDriving: NSObject {
         map?.marker = marker
     }
 
+    /// When the driver is told of going over the limit (`CarSpeeding.Settings`).
+    /// Nil is the usual.
+    public func setSpeedWarning(_ arguments: NSDictionary?) {
+        speeding.settings = CarSpeeding.Settings(arguments: arguments)
+    }
+
     /// The address of the stop at `at`: the street, then the unit. Shown
     /// when a trip to it is close. Nil takes it away.
     public func setAddress(at: CLLocationCoordinate2D?, lines: [String], number: String?) {
@@ -252,7 +258,7 @@ public final class CarDriving: NSObject {
         client = nil
         tripId = nil
         gps = CarGps()
-        speeding = CarSpeeding()
+        speeding = CarSpeeding(settings: speeding.settings)
         arrived = false
         map?.endTrip()
     }
