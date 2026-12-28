@@ -152,12 +152,13 @@ struct CarDoor: Equatable {
         return off > 0 ? "right" : "left"
     }
 
-    /// Close enough to read house numbers, far enough that the stop is on
-    /// the `height` points of map ahead of the driver.
+    /// As close as keeps the stop on the `height` points of map ahead of the
+    /// driver, but never so far out that one house cannot be told from the
+    /// next: further away than that it comes into view on the way.
     static func zoom(metres: CLLocationDistance, height: CGFloat, latitude: CLLocationDegrees) -> CGFloat {
-        let metresPerPoint = (metres + 20) / Double(max(height, 1))
+        let metresPerPoint = (metres + 8) / Double(max(height, 1))
         let fitted = log2(78271.484 * cos(latitude * .pi / 180) / max(metresPerPoint, 0.01))
-        return CGFloat(min(18.8, max(16.6, fitted)))
+        return CGFloat(min(18.6, max(17, fitted)))
     }
 }
 

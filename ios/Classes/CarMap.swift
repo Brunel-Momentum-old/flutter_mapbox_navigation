@@ -54,6 +54,8 @@ final class CarMapViewController: UIViewController {
     /// The map has come in close for the door.
     private var doorShown = false
     private var doorLit = false
+    /// The side last known: right beside the stop it can no longer be told.
+    private var lastSide: String?
     private var doorTries = 0
     private var doorPoints: PointAnnotationManager?
     private var doorRing: PolygonAnnotationManager?
@@ -121,7 +123,8 @@ final class CarMapViewController: UIViewController {
         start.priority = .defaultHigh
         NSLayoutConstraint.activate([
             speedSign.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 8),
-            speedSign.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -8),
+            // Clear of the map maker's name, which must stay readable.
+            speedSign.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -32),
             addressCard.topAnchor.constraint(equalTo: safe.topAnchor, constant: 8),
             addressCard.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -8),
             addressCard.widthAnchor.constraint(lessThanOrEqualToConstant: 300), start,
@@ -276,6 +279,7 @@ final class CarMapViewController: UIViewController {
         moveMarker(to: location, animated: true)
         map.updateRouteLine(routeProgress: progress, coordinate: location.coordinate)
         drawArrow()
+        if !door.isOn { lastSide = nil }
         door.update(remaining: progress.distanceRemaining, finalLeg: progress.isFinalLeg)
         updateDoor()
         drawSigns()
@@ -323,7 +327,7 @@ final class CarMapViewController: UIViewController {
     }
 
     private func drawArrow() {
-        guard styleReady, let progress = progress else { return }
+        guard styleReady, camera != .stops, let progress = progress else { return }
         let step = progress.legIndex * 10_000 + progress.currentLegProgress.stepIndex
         guard step != arrowStep else { return }
         arrowStep = step
@@ -337,7 +341,8 @@ final class CarMapViewController: UIViewController {
 
     /// The phone's marker at the end of the road, pointing at the stop.
     private func drawPin() {
-        guard let last = progress?.route.legs.last?.steps.last else { return }
+        // The whole route has a pin of its own for the stop.
+        guard camera != .stops, let last = progress?.route.legs.last?.steps.last else { return }
         if pins == nil {
             let manager = map.mapView.annotations.makePointAnnotationManager(id: "car-destination-pin")
             manager.iconRotationAlignment = .map
@@ -388,6 +393,11 @@ final class CarMapViewController: UIViewController {
     // MARK: At the door
 
     private var doorSide: String? {
+        lastSide = sideNow ?? lastSide
+        return lastSide
+    }
+
+    private var sideNow: String? {
         switch progress?.currentLegProgress.leg.steps.last?.maneuverDirection {
         case .left, .sharpLeft, .slightLeft: return "left"
         case .right, .sharpRight, .slightRight: return "right"
@@ -410,10 +420,12 @@ final class CarMapViewController: UIViewController {
         let height = max(80, view.bounds.height - view.safeAreaInsets.top - view.safeAreaInsets.bottom)
         let metres = location.distance(from: CLLocation(latitude: stop.latitude, longitude: stop.longitude))
         var padding = view.safeAreaInsets
-        padding.top += height * 0.45
+        // The driver low on the screen, and the stop below the address.
+        padding.top += height * 0.6
+        let ahead = height * 0.8 - (addressCard.isHidden ? 8 : addressCard.bounds.height + 16) - 16
         map.mapView.camera.ease(to: CameraOptions(
             center: location.coordinate, padding: padding,
-            zoom: CarDoor.zoom(metres: metres, height: height * 0.6, latitude: location.coordinate.latitude),
+            zoom: CarDoor.zoom(metres: metres, height: ahead, latitude: location.coordinate.latitude),
             bearing: location.course >= 0 ? location.course : nil, pitch: 20), duration: 1, curve: .linear, completion: nil)
         guard styleReady else { return }
         NavigationFactory.drawHouseNumbers(on: map.mapView, night: night, own: doorNumber, stop: stop, key: &houseNumbers)
@@ -422,8 +434,24 @@ final class CarMapViewController: UIViewController {
         let tries = doorTries
         map.highlightBuildings(at: [stop], in3D: false) { [weak self] found in
             guard let self = self, self.doorShown else { return }
-            if found { self.doorLit = true }
+            if found {
+                self.doorLit = true
+                self.brightenDoor()
+            }
             self.markDoor(at: stop, ring: !found && tries >= 4)
+        }
+    }
+
+    /// The phone's pale green is lost among the car map's colours. On the
+    /// layer itself: the SDK's own colour for it is shared with the phone.
+    private func brightenDoor() {
+        let style = map.mapView.mapboxMap.style
+        guard let lit = style.allLayerIdentifiers.first(where: { $0.id.hasSuffix("_buildingExtrusionLayer") }) else { return }
+        do {
+            try style.setLayerProperty(for: lit.id, property: "fill-extrusion-color", value: "#3FA468")
+            try style.setLayerProperty(for: lit.id, property: "fill-extrusion-opacity", value: 0.95)
+        } catch {
+            NSLog("flutter_mapbox_navigation: the stop's building keeps its pale green: \(error)")
         }
     }
 
@@ -445,6 +473,9 @@ final class CarMapViewController: UIViewController {
             return
         }
         var badge = PointAnnotation(coordinate: stop)
+        // Over the house, not on it: its green is what to look for.
+        badge.iconAnchor = .bottom
+        badge.iconOffset = [0, -6]
         badge.image = .init(image: NavigationFactory.doorBadgeImage(label: number), name: "car-door-\(number)")
         doorPoints?.annotations = [badge]
     }
@@ -472,6 +503,10 @@ final class CarMapViewController: UIViewController {
         camera = .stops
         letGoOfZoom()
         map.navigationCamera.stop()
+        // Drawn again by the next tick once this is over.
+        map.removeArrow()
+        arrowStep = nil
+        pins?.annotations = []
         (self.stops, stopsLine) = (stops, line)
         drawSigns()
         drawStops()
@@ -484,6 +519,7 @@ final class CarMapViewController: UIViewController {
         camera = .following
         if progress != nil {
             recentre()
+            drawPin()
             drawSigns()
         } else if let location = location {
             showIdle(at: location)
