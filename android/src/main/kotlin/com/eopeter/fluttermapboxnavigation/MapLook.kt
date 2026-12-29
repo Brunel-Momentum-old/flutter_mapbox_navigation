@@ -357,6 +357,7 @@ class MapLook(private val context: Context, private val navigationView: Navigati
         doorPointManager = null
         doorPolygonManager = null
         followCamera = null
+        turnCamera = null
     }
 
     // ---- route look ---------------------------------------------------

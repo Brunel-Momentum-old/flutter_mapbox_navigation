@@ -148,6 +148,8 @@ internal class SharedTrip(
         if (!routeSet || now.isEmpty()) return@RoutesObserver
         val changedWay = now.first().id != guidance.activeRoutes.firstOrNull()?.id
         guidance.activeRoutes = now
+        // Past the door for a parking spot: a new way there, not arrived yet.
+        if (changedWay) guidance.arrived = false
         if (changedWay) TripSession.publish(MapBoxEvents.REROUTE_ALONG)
         if (guidance.fasterAlternative() != null) TripSession.publish(MapBoxEvents.FASTER_ROUTE_FOUND)
         TripSession.routesChanged()
