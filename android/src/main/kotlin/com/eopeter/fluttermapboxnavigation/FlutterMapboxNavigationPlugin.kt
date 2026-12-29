@@ -277,9 +277,10 @@ class FlutterMapboxNavigationPlugin : FlutterPlugin, MethodCallHandler,
         currentActivity = binding.activity
         currentContext = binding.activity.applicationContext
         if (platformViewRegistry != null && binaryMessenger != null && currentActivity != null) {
+            // Kept from the first activity on; a second one is not taken.
             platformViewRegistry?.registerViewFactory(
                 viewId,
-                EmbeddedNavigationViewFactory(binaryMessenger!!, currentActivity!!)
+                EmbeddedNavigationViewFactory(binaryMessenger!!) { currentActivity!! }
             )
         }
     }

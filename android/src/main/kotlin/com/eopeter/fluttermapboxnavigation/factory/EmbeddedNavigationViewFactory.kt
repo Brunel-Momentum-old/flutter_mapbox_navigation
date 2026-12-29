@@ -14,9 +14,11 @@ import io.flutter.plugin.platform.PlatformViewFactory
 
 class EmbeddedNavigationViewFactory(
     private val messenger: BinaryMessenger,
-    private val activity: Activity
+    /** Asked for each view: the engine can outlive the activity it began on. */
+    private val currentActivity: () -> Activity
 ) : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
     override fun create(context: Context, viewId: Int, args: Any?): PlatformView {
+        val activity = currentActivity()
         val inflater = LayoutInflater.from(context)
         val binding = NavigationActivityBinding.inflate(inflater)
         val accessToken = PluginUtilities.getResourceFromContext(context, "mapbox_access_token")

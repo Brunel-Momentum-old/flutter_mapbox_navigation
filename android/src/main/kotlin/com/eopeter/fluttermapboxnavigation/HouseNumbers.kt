@@ -38,15 +38,15 @@ import kotlin.math.cos
  * twice.
  */
 internal class HouseNumbers {
-    private companion object {
-        const val LAYER = "host-house-numbers"
+    companion object {
+        private const val LAYER = "host-house-numbers"
 
         // The layer the SDK lights the stop's building with.
         const val BUILDING_HIGHLIGHT_LAYER = "mapbox-building-highlight-layer"
 
         // A house number this close to the stop and the same as its own is
         // the stop's: the host draws that one itself. iOS uses the same.
-        const val OWN_NUMBER_M = 30.0
+        private const val OWN_NUMBER_M = 30.0
     }
 
     // What the layer on the map was built for.
@@ -55,6 +55,11 @@ internal class HouseNumbers {
     /** A new style drops the layer. */
     fun forget() {
         shownKey = null
+    }
+
+    fun remove(style: Style) {
+        shownKey = null
+        if (style.styleLayerExists(LAYER)) style.removeStyleLayer(LAYER)
     }
 
     /** [own] is the number of the stop at [stop], which is left out. */

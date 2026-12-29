@@ -5,6 +5,7 @@ import com.eopeter.fluttermapboxnavigation.HouseNumbers
 import com.eopeter.fluttermapboxnavigation.MapArt
 import com.eopeter.fluttermapboxnavigation.RouteLook
 import com.mapbox.geojson.Point
+import com.mapbox.maps.LayerPosition
 import com.mapbox.maps.MapSurface
 import com.mapbox.maps.Style
 import com.mapbox.maps.extension.style.layers.properties.generated.IconAnchor
@@ -62,6 +63,7 @@ internal class CarDoorLight(private val surface: MapSurface, private val art: Ma
                 lit = true
                 surface.getMapboxMap().getStyle {
                     view.highlightBuilding(it, houses, green)
+                    underDriver(it)
                     houseNumbers.raise(it)
                 }
             }
@@ -114,7 +116,11 @@ internal class CarDoorLight(private val surface: MapSurface, private val art: Ma
         tries = 0
         buildings.cancel()
         unmark()
-        surface.getMapboxMap().getStyle { view.removeBuildingHighlight(it, green) }
+        surface.getMapboxMap().getStyle {
+            view.removeBuildingHighlight(it, green)
+            underDriver(it)
+            houseNumbers.remove(it)
+        }
     }
 
     /** The map goes with it. */
@@ -134,5 +140,16 @@ internal class CarDoorLight(private val surface: MapSurface, private val art: Ma
     private companion object {
         const val MOST_TRIES = 30
         const val TRIES_BEFORE_RING = 4
+    }
+
+    /**
+     * The SDK adds the lit house on top of everything, when it takes the
+     * light off as well, and leaves it there.
+     * Over the driver's marker, the next trip's line is drawn over it too.
+     */
+    private fun underDriver(style: Style) {
+        val puck = RouteLook.puckLayer(style) ?: return
+        val lit = HouseNumbers.BUILDING_HIGHLIGHT_LAYER
+        if (style.styleLayerExists(lit)) style.moveStyleLayer(lit, LayerPosition(null, puck, null))
     }
 }
