@@ -3,10 +3,12 @@ package com.eopeter.fluttermapboxnavigation.car
 import android.graphics.Color
 import com.eopeter.fluttermapboxnavigation.HouseNumbers
 import com.eopeter.fluttermapboxnavigation.MapArt
+import com.eopeter.fluttermapboxnavigation.RouteLook
 import com.mapbox.geojson.Point
 import com.mapbox.maps.MapSurface
 import com.mapbox.maps.Style
 import com.mapbox.maps.extension.style.layers.properties.generated.IconAnchor
+import com.mapbox.maps.plugin.annotation.AnnotationConfig
 import com.mapbox.maps.plugin.annotation.annotations
 import com.mapbox.maps.plugin.annotation.generated.PointAnnotationManager
 import com.mapbox.maps.plugin.annotation.generated.PointAnnotationOptions
@@ -35,6 +37,7 @@ internal class CarDoorLight(private val surface: MapSurface, private val art: Ma
 
     private var numbers: PointAnnotationManager? = null
     private var rings: PolygonAnnotationManager? = null
+    private var marked: Triple<Point, String?, Boolean>? = null
     private var isOn = false
     private var lit = false
     private var tries = 0
@@ -44,6 +47,12 @@ internal class CarDoorLight(private val surface: MapSurface, private val art: Ma
         isOn = true
         houseNumbers.draw(style, night, number.orEmpty(), stop)
         if (lit || tries >= MOST_TRIES) return
+        // Not on screen yet: the map would only say it has no such house.
+        val at = surface.getMapboxMap().pixelForCoordinate(stop)
+        if (at.x < 0 || at.y < 0) {
+            mark(stop, number, ring = false)
+            return
+        }
         tries += 1
         val attempt = tries
         buildings.queryBuildingToHighlight(stop) { found ->
@@ -65,9 +74,14 @@ internal class CarDoorLight(private val surface: MapSurface, private val art: Ma
      * building to light.
      */
     private fun mark(stop: Point, number: String?, ring: Boolean) {
+        val wanted = Triple(stop, number, ring)
+        if (wanted == marked) return
         unmark()
+        marked = wanted
         if (ring) {
-            rings = surface.annotations.createPolygonAnnotationManager().also {
+            // On the ground: not over the driver beside it.
+            val under = surface.getMapboxMap().getStyle()?.let(RouteLook::puckLayer)?.let { AnnotationConfig(belowLayerId = it) }
+            rings = surface.annotations.createPolygonAnnotationManager(under).also {
                 it.create(
                     PolygonAnnotationOptions().withPoints(listOf(MapArt.circle(stop, 15.0)))
                         .withFillColor(MapArt.BUILDING_FILL).withFillOpacity(0.55).withFillOutlineColor(MapArt.GREEN)
@@ -90,6 +104,7 @@ internal class CarDoorLight(private val surface: MapSurface, private val art: Ma
         rings?.let(surface.annotations::removeAnnotationManager)
         numbers = null
         rings = null
+        marked = null
     }
 
     fun clear() {
@@ -111,7 +126,7 @@ internal class CarDoorLight(private val surface: MapSurface, private val art: Ma
     }
 
     private companion object {
-        const val MOST_TRIES = 12
+        const val MOST_TRIES = 30
         const val TRIES_BEFORE_RING = 4
     }
 }

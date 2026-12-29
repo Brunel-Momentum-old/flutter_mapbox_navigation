@@ -45,6 +45,8 @@ internal class CarMapSigns(private val surface: MapSurface, private val art: Car
         this.limit = limit
         this.over = over
         limitSign = swap(limitSign, limit?.let { art.speedSign(it, over) }, Vertical.TOP)
+        // One taken off stays in the picture until another is drawn again.
+        if (limit == null) maker?.setPosition(corner(Vertical.BOTTOM))
     }
 
     private fun drawMaker() {
