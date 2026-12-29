@@ -1241,9 +1241,7 @@ open class TurnByTurn(
 
     /**
      * The end of the route, marked on the last stretch and in the door
-     * view with a pin that points at the stop: from the two points when
-     * they are far enough apart to tell, otherwise from the side the
-     * directions give for the arrival.
+     * view with a pin that points at the stop.
      */
     private fun markDestination(progress: RouteProgress) {
         val leg = progress.currentLegProgress
@@ -1253,19 +1251,9 @@ open class TurnByTurn(
             this.mapLook.setDestinationPin(null, null)
             return
         }
-        val road = last.location()
         val stop = this.mapLook.doorTarget
             ?: progress.navigationRoute.routeOptions.coordinatesList().lastOrNull()
-        var bearing: Double? = null
-        if (stop != null && TurfMeasurement.distance(road, stop, TurfConstants.UNIT_METERS) >= 4.0) {
-            bearing = (TurfMeasurement.bearing(road, stop) + 360.0) % 360.0
-        } else {
-            val heading = last.bearingBefore()
-            val side = last.modifier().orEmpty()
-            if (heading != null && side.contains("left")) bearing = (heading + 270.0) % 360.0
-            if (heading != null && side.contains("right")) bearing = (heading + 90.0) % 360.0
-        }
-        this.mapLook.setDestinationPin(road, bearing)
+        this.mapLook.setDestinationPin(last.location(), directionToStop(last, stop))
     }
 
     /** The street the next turn goes onto, tagged at the turn on the map. */

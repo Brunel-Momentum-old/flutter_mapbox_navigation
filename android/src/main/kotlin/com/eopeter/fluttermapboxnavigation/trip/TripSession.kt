@@ -68,6 +68,9 @@ object TripSession {
         /** The state, the trip or its destination changed. */
         fun onTripChanged() {}
 
+        /** Where the navigator has the driver. */
+        fun onTripMoved() {}
+
         /** The trip moved on, or something is newly known about it. */
         fun onTripTick() {}
 
@@ -131,6 +134,14 @@ object TripSession {
     internal var muted: Boolean? = null
         private set
 
+    /** What the trip now running asked for, whatever is being built. */
+    internal val runningRequest: TripRequest? get() = trip?.request
+
+    /** See [simulate]. */
+    internal var simulatesAll = false
+    /** As it is now, whoever chose it. */
+    internal val isMuted: Boolean get() = muted ?: SharedApp.store.state.value.audio.isMuted
+
     private var trip: SharedTrip? = null
     private var pending: Pending? = null
     private var outcome = State.IDLE
@@ -157,6 +168,8 @@ object TripSession {
      * [done] gets null once guidance runs.
      */
     fun start(context: Context, request: TripRequest, done: (TripError?) -> Unit = {}) {
+        @Suppress("NAME_SHADOWING")
+        val request = if (simulatesAll) request.copy(simulatesRoute = true) else request
         val app = context.applicationContext
         cancelPending("superseded", "Another trip was asked for")
         if (request.waypoints.size < 2) {
@@ -555,6 +568,8 @@ object TripSession {
         channels.toList().forEach { it.send(json) }
     }
 
+    internal fun moved() = listeners.forEach { it.onTripMoved() }
+
     internal fun routesChanged() = listeners.forEach { it.onTripRoutes() }
 
     /** Sends `nav_state` as it is now. */
@@ -573,8 +588,12 @@ object TripSession {
         listeners.forEach { it.onTripTick() }
     }
 
-    /** From a car whose host asks for a drive that runs by itself. */
+    /**
+     * From a car whose host asks for drives that run by themselves: this
+     * trip, and every one after it until the car goes.
+     */
     internal fun simulate() {
+        simulatesAll = true
         request = request?.copy(simulatesRoute = true)
         trip?.simulate()
     }

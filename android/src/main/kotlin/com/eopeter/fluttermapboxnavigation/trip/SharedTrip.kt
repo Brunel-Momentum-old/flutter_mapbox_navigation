@@ -130,7 +130,9 @@ internal class SharedTrip(
     private val locations = object : LocationObserver {
         override fun onNewLocationMatcherResult(locationMatcherResult: LocationMatcherResult) {
             guidance.lastLocation = locationMatcherResult.enhancedLocation
+            guidance.lastKeyPoints = locationMatcherResult.keyPoints
             guidance.speedLimitKmph = locationMatcherResult.speedLimit?.speedKmph
+            TripSession.moved()
         }
 
         override fun onNewRawLocation(rawLocation: Location) {

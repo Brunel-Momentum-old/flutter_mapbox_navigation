@@ -48,9 +48,13 @@ internal class TurnRoad(
                     val line = LineString.fromLngLats(points)
                     val length = TurfMeasurement.length(line, TurfConstants.UNIT_METERS)
                     val driven = step.distanceTraveled.toDouble().coerceIn(0.0, length)
-                    ahead.addAll(
-                        TurfMisc.lineSliceAlong(line, driven, length, TurfConstants.UNIT_METERS).coordinates()
-                    )
+                    // At the very end of the step nothing is left to slice,
+                    // and Turf throws.
+                    if (driven < length) {
+                        ahead.addAll(
+                            TurfMisc.lineSliceAlong(line, driven, length, TurfConstants.UNIT_METERS).coordinates()
+                        )
+                    }
                 }
                 val after = progress.upcomingStepPoints.orEmpty()
                 if (after.size >= 2) {

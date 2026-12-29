@@ -18,6 +18,9 @@ import org.json.JSONObject
 internal class TripGuidance {
     var lastLocation: Location? = null
 
+    /** The way the navigator has the driver going from the last one to it. */
+    var lastKeyPoints: List<Location> = emptyList()
+
     /** When the phone last reported a position, on the uptime clock. */
     var lastRawFixAtMs: Long? = null
     var lastProgress: RouteProgress? = null
