@@ -42,6 +42,7 @@ class EmbeddedNavigationMapView(
     private val viewId: Int = vId
     private val messenger: BinaryMessenger = binaryMessenger
     private val arguments = args as Map<*, *>
+    override val madeWith: Map<*, *>? get() = this.arguments
 
     // ternFlutterHost — marker for patch_mapbox_avoid_tolls.sh
     private val host: FrameLayout = FrameLayout(context).apply {

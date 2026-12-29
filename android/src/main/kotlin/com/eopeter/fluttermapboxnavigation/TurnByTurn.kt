@@ -621,6 +621,9 @@ open class TurnByTurn(
             if (attachment.request.metric) DirectionsCriteria.METRIC else DirectionsCriteria.IMPERIAL
         this.navigationLanguage = attachment.request.language
         this.alternatives = attachment.request.alternatives
+        // No route is built here, which is when the styles are taken in: the
+        // map would stay on the day one at night.
+        if (this.mapStyleUrlDay == null) this.madeWith?.let { this.setStyles(it) }
         this.leftoverRouteIds = emptySet()
         this.ownRouteIds.clear()
         this.ownRouteIds.addAll(this.activeRoutes.map { it.id })
@@ -686,6 +689,15 @@ open class TurnByTurn(
         if (this.guidanceStarted && !this.attachedToTrip) this.finishNavigation()
     }
 
+    /** What the host made the view with; the same comes with a route. */
+    protected open val madeWith: Map<*, *>? = null
+
+    private fun setStyles(arguments: Map<*, *>) {
+        this.mapStyleUrlDay = arguments["mapStyleUrlDay"] as? String ?: Style.MAPBOX_STREETS
+        this.mapStyleUrlNight = arguments["mapStyleUrlNight"] as? String ?: Style.DARK
+        this.applyMapStyleUris()
+    }
+
     private fun setOptions(arguments: Map<*, *>) {
         val navMode = arguments["mode"] as? String
         if (navMode != null) {
@@ -716,14 +728,7 @@ open class TurnByTurn(
             }
         }
 
-        this.mapStyleUrlDay = arguments["mapStyleUrlDay"] as? String
-        this.mapStyleUrlNight = arguments["mapStyleUrlNight"] as? String
-
-        //Set the style Uri
-        if (this.mapStyleUrlDay == null) this.mapStyleUrlDay = Style.MAPBOX_STREETS
-        if (this.mapStyleUrlNight == null) this.mapStyleUrlNight = Style.DARK
-
-        this.applyMapStyleUris()
+        this.setStyles(arguments)
 
         this.initialLatitude = arguments["initialLatitude"] as? Double
         this.initialLongitude = arguments["initialLongitude"] as? Double
