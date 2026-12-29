@@ -117,6 +117,12 @@ internal class CarDoorLight(private val surface: MapSurface, private val art: Ma
         surface.getMapboxMap().getStyle { view.removeBuildingHighlight(it, green) }
     }
 
+    /** The map goes with it. */
+    fun close() {
+        isOn = false
+        buildings.cancel()
+    }
+
     /** A new style has dropped it all: looked for again from the next tick. */
     fun styleChanged() {
         houseNumbers.forget()

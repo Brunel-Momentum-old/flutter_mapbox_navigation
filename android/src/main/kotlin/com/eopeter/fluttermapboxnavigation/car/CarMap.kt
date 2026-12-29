@@ -135,6 +135,7 @@ internal class CarMap(private val context: Context, private val surface: MapSurf
         map.removeOnMapLoadErrorListener(modelFailed)
         surface.location.removeOnIndicatorPositionChangedListener(markerMoved)
         following.requestNavigationCameraToIdle()
+        doorLight.close()
         route.close()
         style = null
     }

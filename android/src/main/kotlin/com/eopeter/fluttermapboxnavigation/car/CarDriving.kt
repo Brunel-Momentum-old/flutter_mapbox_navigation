@@ -291,7 +291,6 @@ object CarDriving {
                 clock.postDelayed(clockTick, CLOCK_MS)
             }
         }
-        if (tripId == null) idle?.set(true)
         applyDestination()
         refresh()
     }
@@ -308,6 +307,8 @@ object CarDriving {
     /** [state] from the trip as it is now, the speed sign and the beep. */
     private fun refresh() {
         if (!following) return
+        // Each time: the driver may have only just allowed it.
+        if (tripId == null) idle?.set(true)
         val now = read()
         if (now == state) return
         state = now

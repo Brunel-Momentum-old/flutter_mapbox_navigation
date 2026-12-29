@@ -219,6 +219,8 @@ await MapBoxTrip.instance.end();
 
 There is only ever one trip: whichever kind starts later ends the one before. Native code reaches the same trip through `TripSession.shared` (iOS) or `TripSession` (Android). Elsewhere `isSupported()` is false and `start` throws `unsupported`.
 
+`CarDriving` shows the trip on a car's screen: on Android the host gives it the surface it gets from the car, and puts the turns, lanes and times it reports in the car's own templates.
+
 On Android the trip runs in the navigation SDK's foreground service. The system only lets one start while the app is open or a car is connected to it; a trip started otherwise runs without one, for as long as the system leaves the app running. The host declares `FOREGROUND_SERVICE` and `FOREGROUND_SERVICE_LOCATION`.
 
 ### Additional IOS Configuration
