@@ -2,17 +2,18 @@ package com.eopeter.fluttermapboxnavigation
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.RectF
-import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
 import android.location.Location
 import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
+import com.eopeter.fluttermapboxnavigation.MapArt.Companion.TRAFFIC_HEAVY
+import com.eopeter.fluttermapboxnavigation.MapArt.Companion.GREEN
+import com.eopeter.fluttermapboxnavigation.MapArt.Companion.BUILDING_FILL
+import com.eopeter.fluttermapboxnavigation.MapArt.Companion.LEFT_ROUTE
+import com.eopeter.fluttermapboxnavigation.MapArt.Companion.TIP
+import com.eopeter.fluttermapboxnavigation.MapArt.Companion.TIP_GREEN
 import com.mapbox.android.gestures.MoveGestureDetector
 import com.mapbox.android.gestures.RotateGestureDetector
 import com.mapbox.android.gestures.ShoveGestureDetector
@@ -31,10 +32,6 @@ import com.mapbox.maps.plugin.delegates.listeners.OnMapLoadErrorListener
 import com.mapbox.maps.extension.observable.eventdata.MapLoadingErrorEventData
 import com.mapbox.maps.extension.style.expressions.dsl.generated.get
 import com.mapbox.maps.extension.style.expressions.dsl.generated.interpolate
-import com.mapbox.maps.extension.style.expressions.generated.Expression
-import org.json.JSONArray
-import org.json.JSONObject
-import com.mapbox.maps.LayerPosition
 import com.mapbox.maps.extension.style.layers.addLayer
 import com.mapbox.maps.extension.style.layers.addLayerBelow
 import com.mapbox.maps.extension.style.layers.generated.lineLayer
@@ -74,18 +71,14 @@ import com.mapbox.navigation.ui.maps.building.api.MapboxBuildingsApi
 import com.mapbox.navigation.ui.maps.building.model.MapboxBuildingHighlightOptions
 import com.mapbox.navigation.ui.maps.building.view.MapboxBuildingView
 import com.mapbox.navigation.ui.maps.puck.LocationPuckOptions
-import com.mapbox.navigation.ui.maps.route.line.model.MapboxRouteLineOptions
-import com.mapbox.navigation.ui.maps.route.line.model.RouteLineColorResources
 import com.mapbox.navigation.ui.maps.route.line.model.RouteLineResources
 import com.mapbox.turf.TurfConstants
 import com.mapbox.turf.TurfMeasurement
 import kotlin.math.PI
-import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.sin
 
 /**
  * The host app's look for the embedded map — route line, puck, numbered
@@ -95,31 +88,6 @@ import kotlin.math.sin
 class MapLook(private val context: Context, private val navigationView: NavigationView) {
 
     companion object {
-        val ROUTE = Color.parseColor("#2463EB")
-        val TRAFFIC_MODERATE = Color.parseColor("#F0A91B")
-        val TRAFFIC_HEAVY = Color.parseColor("#C8402F")
-        val TRAFFIC_SEVERE = Color.parseColor("#9E3325")
-
-        // The part of the route already driven: the route's own blue,
-        // faded towards the map it lies on. Pale on the day map, dim on
-        // the night one. iOS uses the same.
-        val TRAVELLED_DAY = Color.parseColor("#A9BFEC")
-        val TRAVELLED_NIGHT = Color.parseColor("#2E3F66")
-
-        // The edge of the route line. White lifts it off the day map; on
-        // the night map a white edge glared, so it is a deeper blue there.
-        val CASING_DAY = Color.WHITE
-        val CASING_NIGHT = Color.parseColor("#122F78")
-        val GREEN = Color.parseColor("#2B7348")
-        val BUILDING_FILL = Color.parseColor("#BFDCCB")
-        val INK = Color.parseColor("#2B2B2B")
-        val LEFT_ROUTE = Color.parseColor("#8E8B83")
-        // The layer the SDK lights the stop's building with.
-        private const val BUILDING_HIGHLIGHT_LAYER = "mapbox-building-highlight-layer"
-
-        // A house number this close to the stop and the same as its own is
-        // the stop's: the host draws that one itself. iOS uses the same.
-        private const val OWN_NUMBER_M = 30.0
 
         /**
          * Frames a second while the driver is moving, or something on
@@ -152,48 +120,21 @@ class MapLook(private val context: Context, private val navigationView: Navigati
          */
         private const val AWAKE_FOR_MS = 3000L
 
-        /**
-         * The least time between two updates of where the route line
-         * turns from travelled to still ahead, in nanoseconds: four a
-         * second. The SDK's own is sixteen a second (62.5 ms), and each
-         * one is a change to the line's layers that the map then has to
-         * draw.
-         */
-        private const val TRAVELLED_LINE_UPDATE_NS = 250_000_000L
         private const val LEFT_ROUTE_ID = "host-left-route"
         private const val TRAFFIC_LIGHT_ID = "host-traffic-lights"
         private const val FASTER_ROUTE_ID = "host-faster-route"
         private const val FASTER_ROUTE_CASING_ID = "host-faster-route-casing"
-        val TIP = Color.parseColor("#1E1E1C")
-        val TIP_GREEN = Color.parseColor("#1F5A37")
 
         // Every layer the SDK draws a route with starts with this.
         private const val ROUTE_LAYER_PREFIX = "mapbox-layerGroup-"
-        private const val HOUSE_NUMBER_LAYER = "host-house-numbers"
 
         /** Clear of the host's Sound and Route buttons on the right. */
         private const val ORNAMENT_RIGHT_DP = 96f
 
-        // The layer the SDK draws the driver's marker in.
-        private const val PUCK_LAYER = "mapbox-location-indicator-layer"
-
-        // The layer the SDK draws the 3D truck in, when that is the marker.
-        private const val MODEL_PUCK_LAYER = "mapbox-location-model-layer"
-        private const val MODEL_PUCK_SOURCE = "mapbox-location-model-source"
-
-        // The route line goes under the first of these the style has: under
-        // street names where it can, and under the puck whatever happens.
-        // Left to itself it was drawn last, on top of the puck.
-        private val ROUTE_LINE_ANCHORS = listOf(
-            "road-label-navigation",
-            "road-label",
-            "road-label-simple",
-            PUCK_LAYER,
-            MODEL_PUCK_LAYER,
-        )
     }
 
     private val density = context.resources.displayMetrics.density
+    private val art = MapArt(context)
     private var mapView: MapView? = null
     private var pinManager: PointAnnotationManager? = null
     private var doorPointManager: PointAnnotationManager? = null
@@ -234,8 +175,8 @@ class MapLook(private val context: Context, private val navigationView: Navigati
             // The route line takes the colours of the map it lies on,
             // and the house numbers their ink.
             if (routeLineResources != null) {
-                routeLineResources = routeLineResources()
-                navigationView.customizeViewOptions { routeLineOptions = routeLineOptions() }
+                routeLineResources = RouteLook.resources(night)
+                navigationView.customizeViewOptions { routeLineOptions = RouteLook.options(context, routeLineResources, routeLineAnchor) }
             }
             mapView?.getMapboxMap()?.getStyle { applyFasterRoute(it) }
         }
@@ -259,9 +200,9 @@ class MapLook(private val context: Context, private val navigationView: Navigati
 
     /** Route line colours and the puck. Call before guidance starts. */
     fun applyStyle() {
-        routeLineResources = routeLineResources()
+        routeLineResources = RouteLook.resources(night)
         navigationView.customizeViewOptions {
-            routeLineOptions = routeLineOptions()
+            routeLineOptions = RouteLook.options(context, routeLineResources, routeLineAnchor)
             enableBuildingHighlightOnArrival = false
         }
         applyMarker()
@@ -277,10 +218,6 @@ class MapLook(private val context: Context, private val navigationView: Navigati
 
     private var marker = DriverMarker()
 
-    /** The layer the driver's marker is drawn in, whichever it is. */
-    private fun puckLayer(style: Style): String? =
-        listOf(PUCK_LAYER, MODEL_PUCK_LAYER).firstOrNull { style.styleLayerExists(it) }
-
     /** The host chose a marker: applied to the map now and kept for later. */
     fun setMarker(next: DriverMarker) {
         if (next == marker) return
@@ -290,7 +227,7 @@ class MapLook(private val context: Context, private val navigationView: Navigati
     }
 
     private fun pinPuck() = LocationPuck2D(
-        bearingImage = BitmapDrawable(context.resources, puckBitmap())
+        bearingImage = BitmapDrawable(context.resources, art.puck())
     )
 
     /**
@@ -326,7 +263,7 @@ class MapLook(private val context: Context, private val navigationView: Navigati
         override fun onMapLoadError(eventData: MapLoadingErrorEventData) {
             if (!marker.showsTruck) return
             val message = eventData.message
-            val aboutModel = eventData.sourceId == MODEL_PUCK_SOURCE ||
+            val aboutModel = eventData.sourceId == RouteLook.MODEL_PUCK_SOURCE ||
                 message.contains("gltf", ignoreCase = true) ||
                 message.contains("model", ignoreCase = true)
             if (!aboutModel) return
@@ -338,50 +275,18 @@ class MapLook(private val context: Context, private val navigationView: Navigati
 
     private var routeLineResources: RouteLineResources? = null
 
-    /** The route line's colours, for the day map or the night one. */
-    private fun routeLineResources(): RouteLineResources {
-        val travelled = if (night) TRAVELLED_NIGHT else TRAVELLED_DAY
-        val colors = RouteLineColorResources.Builder()
-            .routeDefaultColor(ROUTE)
-            .routeUnknownCongestionColor(ROUTE)
-            .routeLowCongestionColor(ROUTE)
-            .routeModerateCongestionColor(TRAFFIC_MODERATE)
-            .routeHeavyCongestionColor(TRAFFIC_HEAVY)
-            .routeSevereCongestionColor(TRAFFIC_SEVERE)
-            .routeCasingColor(if (night) CASING_NIGHT else CASING_DAY)
-            .routeLineTraveledColor(travelled)
-            // One faded line with no edge of its own, as on iOS.
-            .routeLineTraveledCasingColor(travelled)
-            .build()
-        return RouteLineResources.Builder()
-            .routeLineColorResources(colors)
-            .originWaypointIcon(R.drawable.host_no_waypoint)
-            .destinationWaypointIcon(R.drawable.host_no_waypoint)
-            .build()
-    }
-
-    private fun routeLineOptions(): MapboxRouteLineOptions {
-        val builder = MapboxRouteLineOptions.Builder(context)
-        routeLineResources?.let { builder.withRouteLineResources(it) }
-        return builder
-            .withRouteLineBelowLayerId(routeLineAnchor)
-            .withVanishingRouteLineEnabled(true)
-            .vanishingRouteLineUpdateInterval(TRAVELLED_LINE_UPDATE_NS)
-            .build()
-    }
-
     /** Runs for the style in place and for every style loaded after it. */
     private fun onStyle(style: Style) {
         // Day to night or back. The new style can arrive well after it
         // was asked for, so it is this that wakes the map for it.
         wakeMap()
-        val anchor = ROUTE_LINE_ANCHORS.firstOrNull { style.styleLayerExists(it) }
+        val anchor = RouteLook.anchor(style)
         if (anchor != null && anchor != routeLineAnchor) {
             routeLineAnchor = anchor
-            navigationView.customizeViewOptions { routeLineOptions = routeLineOptions() }
+            navigationView.customizeViewOptions { routeLineOptions = RouteLook.options(context, routeLineResources, routeLineAnchor) }
         }
         // A new style drops the layers this class added.
-        houseNumbersKey = null
+        houseNumbers.forget()
         if (doorEnabled) addHouseNumbers()
         if (routeLook != "normal") applyRouteLook(style)
         applyTrafficLights(style)
@@ -405,14 +310,9 @@ class MapLook(private val context: Context, private val navigationView: Navigati
         shownDestinationPin = ""
         // A new map has a camera of its own, to be found and tuned again.
         followCameraTuned = false
-        followViewport = null
         followCamera = null
-        turnView = TurnView.State()
-        turnPitch = null
-        turnZoom = null
-        turnZoomTarget = null
-        turnViewAtMs = 0L
-        houseNumbersKey = null
+        turnCamera = null
+        houseNumbers.forget()
         watchTouches(view)
         // Whatever rate this map was made with, it starts at the moving
         // one, and what the last map was set to says nothing about it.
@@ -434,13 +334,13 @@ class MapLook(private val context: Context, private val navigationView: Navigati
         val bottom = (hostPadding?.bottom ?: 0.0).toFloat()
         view.logo.updateSettings {
             position = Gravity.BOTTOM or Gravity.END
-            marginRight = dp(ORNAMENT_RIGHT_DP)
-            marginBottom = bottom + dp(6f)
+            marginRight = art.dp(ORNAMENT_RIGHT_DP)
+            marginBottom = bottom + art.dp(6f)
         }
         view.attribution.updateSettings {
             position = Gravity.BOTTOM or Gravity.END
-            marginRight = dp(ORNAMENT_RIGHT_DP)
-            marginBottom = bottom + dp(32f)
+            marginRight = art.dp(ORNAMENT_RIGHT_DP)
+            marginBottom = bottom + art.dp(32f)
         }
     }
 
@@ -456,7 +356,6 @@ class MapLook(private val context: Context, private val navigationView: Navigati
         pinManager = null
         doorPointManager = null
         doorPolygonManager = null
-        followViewport = null
         followCamera = null
     }
 
@@ -501,7 +400,7 @@ class MapLook(private val context: Context, private val navigationView: Navigati
             lineCap(LineCap.ROUND)
             lineDasharray(listOf(0.5, 1.5))
         }
-        val anchor = ROUTE_LINE_ANCHORS.firstOrNull { style.styleLayerExists(it) }
+        val anchor = RouteLook.anchor(style)
         if (anchor != null) style.addLayerBelow(layer, anchor) else style.addLayer(layer)
     }
 
@@ -537,7 +436,7 @@ class MapLook(private val context: Context, private val navigationView: Navigati
             return
         }
         if (trafficLights.isEmpty()) return
-        style.addImage(TRAFFIC_LIGHT_ID, trafficLightBitmap())
+        style.addImage(TRAFFIC_LIGHT_ID, art.trafficLight())
         style.addSource(geoJsonSource(TRAFFIC_LIGHT_ID) { featureCollection(lights) })
         val layer = symbolLayer(TRAFFIC_LIGHT_ID, TRAFFIC_LIGHT_ID) {
             iconImage(TRAFFIC_LIGHT_ID)
@@ -562,7 +461,7 @@ class MapLook(private val context: Context, private val navigationView: Navigati
         }
         // Under the driver's marker where there is one. Added last, a
         // light was drawn over the driver waiting at it.
-        val puck = puckLayer(style)
+        val puck = RouteLook.puckLayer(style)
         if (puck != null) style.addLayerBelow(layer, puck) else style.addLayer(layer)
     }
 
@@ -627,7 +526,7 @@ class MapLook(private val context: Context, private val navigationView: Navigati
             // route the two are in the same place, and the marker is the
             // one that has to show. On top, the pin hid it.
             val underMarker = view.getMapboxMap().getStyle()
-                ?.let { puckLayer(it) }
+                ?.let { RouteLook.puckLayer(it) }
                 ?.let { AnnotationConfig(belowLayerId = it) }
             view.annotations.createPointAnnotationManager(underMarker).also {
                 // The arrow is a direction on the ground: it turns with
@@ -642,46 +541,9 @@ class MapLook(private val context: Context, private val navigationView: Navigati
         if (pin == null) return
         manager.create(
             PointAnnotationOptions().withPoint(pin.first)
-                .withIconImage(destinationPinBitmap(pointing = pin.second != null))
+                .withIconImage(art.destinationPin(pointing = pin.second != null))
                 .withIconRotate(pin.second ?: 0.0)
         )
-    }
-
-    /**
-     * A dark disc with a white ring; [pointing] adds a white arrow, tip
-     * up, to be turned towards the stop.
-     */
-    private fun destinationPinBitmap(pointing: Boolean): Bitmap {
-        val u = density
-        val diameter = 40f * u
-        val size = (diameter + 4f * u).toInt()
-        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        val c = size / 2f
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        paint.color = TIP
-        canvas.drawCircle(c, c, diameter / 2f, paint)
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 3f * u
-        paint.color = Color.WHITE
-        canvas.drawCircle(c, c, diameter / 2f - 1.5f * u, paint)
-        paint.style = Paint.Style.FILL
-        if (!pointing) {
-            canvas.drawCircle(c, c, 5f * u, paint)
-            return bitmap
-        }
-        val arrow = Path().apply {
-            moveTo(c, c - 13f * u)
-            lineTo(c + 10f * u, c - u)
-            lineTo(c + 3.5f * u, c - u)
-            lineTo(c + 3.5f * u, c + 12f * u)
-            lineTo(c - 3.5f * u, c + 12f * u)
-            lineTo(c - 3.5f * u, c - u)
-            lineTo(c - 10f * u, c - u)
-            close()
-        }
-        canvas.drawPath(arrow, paint)
-        return bitmap
     }
 
     /**
@@ -706,7 +568,7 @@ class MapLook(private val context: Context, private val navigationView: Navigati
         if (style.styleSourceExists(FASTER_ROUTE_ID)) style.removeStyleSource(FASTER_ROUTE_ID)
         val branch = fasterRoute ?: return
         style.addSource(geoJsonSource(FASTER_ROUTE_ID) { geometry(branch) })
-        val anchor = ROUTE_LINE_ANCHORS.firstOrNull { style.styleLayerExists(it) }
+        val anchor = RouteLook.anchor(style)
         val casing = lineLayer(FASTER_ROUTE_CASING_ID, FASTER_ROUTE_ID) {
             lineColor(if (night) TIP_GREEN else Color.WHITE)
             lineWidth(12.0)
@@ -768,7 +630,7 @@ class MapLook(private val context: Context, private val navigationView: Navigati
         if (turn != null) {
             manager.create(
                 PointAnnotationOptions().withPoint(turn.first)
-                    .withIconImage(tagBitmap(turn.second, TIP, pointer = true))
+                    .withIconImage(art.tag(turn.second, TIP, pointer = true))
                     .withIconAnchor(IconAnchor.BOTTOM)
                     .withIconOffset(listOf(0.0, -8.0))
             )
@@ -778,20 +640,20 @@ class MapLook(private val context: Context, private val navigationView: Navigati
             // on the line: it marks a stretch, not a point.
             manager.create(
                 PointAnnotationOptions().withPoint(traffic.first)
-                    .withIconImage(tagBitmap(traffic.second, TRAFFIC_HEAVY, pointer = false))
+                    .withIconImage(art.tag(traffic.second, TRAFFIC_HEAVY, pointer = false))
             )
         }
         for ((point, text) in fasterTips) {
             manager.create(
                 PointAnnotationOptions().withPoint(point)
-                    .withIconImage(tagBitmap(text, if (text == "Yours") TIP else TIP_GREEN, pointer = false))
+                    .withIconImage(art.tag(text, if (text == "Yours") TIP else TIP_GREEN, pointer = false))
                     .withSymbolSortKey(if (text == "Yours") 0.0 else 1.0)
             )
         }
         for ((point, text) in alternatives) {
             manager.create(
                 PointAnnotationOptions().withPoint(point)
-                    .withIconImage(tagBitmap(text, TIP, pointer = false))
+                    .withIconImage(art.tag(text, TIP, pointer = false))
                     .withSymbolSortKey(2.0)
             )
         }
@@ -828,10 +690,10 @@ class MapLook(private val context: Context, private val navigationView: Navigati
                 .withSymbolSortKey(if (partner) 2.0 else if (current) 1.0 else 0.0)
             manager.create(
                 if (partner) {
-                    options.withIconImage(partnerBitmap(label)).withIconAnchor(IconAnchor.TOP)
+                    options.withIconImage(art.partner(label)).withIconAnchor(IconAnchor.TOP)
                         .withIconOffset(listOf(0.0, -18.0))
                 } else {
-                    options.withIconImage(pinBitmap(label, current))
+                    options.withIconImage(art.pin(label, current))
                 }
             )
         }
@@ -919,8 +781,8 @@ class MapLook(private val context: Context, private val navigationView: Navigati
             followCameraTuned = true
             // Kept, so that the view at a turn and pacing the map do not
             // have to go looking for them again on every tick.
-            followViewport = viewport
             followCamera = camera as? NavigationCamera
+            turnCamera = TurnCamera(viewport, view.getMapboxMap(), { followCamera?.state }) { wakeMap() }
         } catch (e: Exception) {
             followCameraTuned = true
             Log.w("MapLook", "follow camera left as the SDK ships it: $e")
@@ -929,169 +791,31 @@ class MapLook(private val context: Context, private val navigationView: Navigati
 
     // ---- bird's-eye view at a turn ------------------------------------
 
-    // Where the following camera takes its tilt and zoom from: found
-    // once by [tuneFollowCamera], for the map now attached.
-    private var followViewport: MapboxNavigationViewportDataSource? = null
-    private var turnViewFailed = false
-    private var turnView = TurnView.State()
+    // On the following camera found by [tuneFollowCamera], for the map
+    // now attached.
+    private var turnCamera: TurnCamera? = null
 
-    // The tilt and zoom the following camera is being held at, while
-    // this class has them. Null while the SDK has its camera.
-    private var turnPitch: Double? = null
-    private var turnZoom: Double? = null
-    private var turnZoomTarget: Double? = null
-    private var turnViewAtMs = 0L
-
-    /**
-     * Takes the following camera straight down as a turn comes up, and
-     * back to its tilt once past it. Runs on every progress tick. When
-     * and how close is decided in [TurnView]; this moves the camera.
-     *
-     * [needsChoice] is whether the step being driven ends in a turn the
-     * driver has to pick a way at, with a route that can be trusted.
-     * [distanceToTurn] and [distanceIntoStep] are in metres, [speed] in
-     * metres a second. [ahead] is the road from the driver to the turn
-     * and the first stretch after it.
-     *
-     * The SDK's following camera goes on placing the driver and turning
-     * the map: only its tilt and its zoom are overridden, and only from
-     * the moment the view starts to come up until it is fully back. The
-     * SDK moves the camera to whatever it is given over the second
-     * between two ticks, so a target that changes a little each tick is
-     * a smooth move on screen.
-     *
-     * This replaces the earlier "close in on a turn", which raised the
-     * tilted camera's least zoom as a turn neared: two rules moving one
-     * zoom fought each other.
-     */
-    fun frameTurn(
-        stepKey: Int,
-        needsChoice: Boolean,
-        distanceToTurn: Double?,
-        distanceIntoStep: Double,
-        location: Location?,
-        ahead: List<Point>,
-    ) {
-        val viewport = followViewport ?: return
+    /** See [TurnCamera.frame]. Runs on every progress tick. */
+    internal fun frameTurn(road: TurnRoad, location: Location?) {
         val view = mapView ?: return
-        if (turnViewFailed) return
-        try {
-            val now = SystemClock.elapsedRealtime()
-            val elapsed = if (turnViewAtMs == 0L) 1.0 else ((now - turnViewAtMs) / 1000.0).coerceIn(0.2, 1.5)
-            turnViewAtMs = now
-
-            // The door view has the camera to itself.
-            val choice = needsChoice && !doorEnabled
-            val wasTopDown = turnView.topDown
-            turnView = TurnView.next(
-                turnView, stepKey, choice, distanceToTurn,
-                if (doorEnabled) Double.POSITIVE_INFINITY else distanceIntoStep,
-            )
-            if (turnView.topDown != wasTopDown) wakeMap()
-
-            val tilt = viewport.options.followingFrameOptions.defaultPitch
-            // The SDK has the camera and nothing is asked of it.
-            if (!turnView.topDown && turnPitch == null) return
-
-            val camera = view.getMapboxMap().cameraState
-            var pitch = turnPitch ?: camera.pitch
-            var zoom = turnZoom ?: camera.zoom
-            val zoomTarget: Double
-            if (turnView.topDown) {
-                // While the turn is ahead the zoom follows it in.
-                // Through the turn and just past it, it stays where it
-                // was: what is ahead then is the whole of the next street.
-                if (choice && turnView.stepKey == stepKey && location != null) {
-                    turnZoom(location, ahead, view)?.let { turnZoomTarget = it }
-                }
-                zoomTarget = turnZoomTarget ?: zoom
-            } else {
-                // Back to where the SDK's own zoom takes over without a jump.
-                zoomTarget = min(zoom, TurnView.TILTED_CLOSEST_ZOOM)
-            }
-            val pitchTarget = if (turnView.topDown) 0.0 else tilt
-            if (followCamera?.state == NavigationCameraState.FOLLOWING) {
-                pitch = TurnView.step(pitch, pitchTarget, tilt / TurnView.EASE_SECONDS * elapsed)
-                zoom = TurnView.step(zoom, zoomTarget, TurnView.ZOOM_PER_SECOND * elapsed)
-            } else {
-                // Nobody is watching the following camera (the overview,
-                // a map the driver has moved, the door view): it is
-                // simply where it should be when they come back to it.
-                pitch = pitchTarget
-                zoom = zoomTarget
-            }
-
-            if (!turnView.topDown && pitch == pitchTarget && zoom == zoomTarget) {
-                // Fully back: the SDK has its camera again.
-                dropTurnView()
-                return
-            }
-            turnPitch = pitch
-            turnZoom = zoom
-            viewport.followingPitchPropertyOverride(pitch)
-            viewport.followingZoomPropertyOverride(zoom)
-            // The SDK reads these when it works the frame out, not when
-            // they are set, so it is asked to do that now and not at its
-            // next fix.
-            viewport.evaluate()
-        } catch (e: Exception) {
-            turnViewFailed = true
-            Log.w("MapLook", "no bird's-eye view at turns: $e")
-            try {
-                dropTurnView()
-            } catch (_: Exception) {
-                // The camera keeps what it has.
-            }
-        }
-    }
-
-    /**
-     * The bird's-eye zoom that has the driver, the turn and the first
-     * stretch after it between the host's banner and its sheet.
-     */
-    private fun turnZoom(location: Location, ahead: List<Point>, view: MapView): Double? {
-        if (ahead.isEmpty()) return null
-        val heading = (if (location.hasBearing()) location.bearing.toDouble() else view.getMapboxMap().cameraState.bearing) *
-            PI / 180
-        val northMetres = 111_320.0
-        val eastMetres = northMetres * cos(location.latitude * PI / 180)
-        val points = ahead.map {
-            val north = (it.latitude() - location.latitude) * northMetres
-            val east = (it.longitude() - location.longitude) * eastMetres
-            TurnView.Offset(
-                ahead = east * sin(heading) + north * cos(heading),
-                side = east * cos(heading) - north * sin(heading),
-            )
-        }
         val padding = cameraPadding ?: hostPadding ?: EdgeInsets(0.0, 0.0, 0.0, 0.0)
-        val aheadDp = (view.height - padding.top - padding.bottom) / density
-        val halfWidthDp = (view.width - padding.left - padding.right) / density / 2
-        return TurnView.fitZoom(points, max(120.0, aheadDp), halfWidthDp, location.latitude)
+        turnCamera?.frame(
+            road, location,
+            // The door view has the camera to itself.
+            hidden = doorEnabled,
+            aheadDp = max(120.0, (view.height - padding.top - padding.bottom) / density),
+            halfWidthDp = (view.width - padding.left - padding.right) / density / 2,
+        )
     }
 
-    /**
-     * Hands the camera back to the SDK at once: for a trip starting or
-     * ending, and when the view has eased all the way back.
-     */
+    /** See [TurnCamera.drop]. */
     fun dropTurnView() {
-        turnView = TurnView.State()
-        turnPitch = null
-        turnZoom = null
-        turnZoomTarget = null
-        turnViewAtMs = 0L
-        val viewport = followViewport ?: return
-        try {
-            viewport.followingPitchPropertyOverride(null)
-            viewport.followingZoomPropertyOverride(null)
-            viewport.evaluate()
-        } catch (e: Exception) {
-            Log.w("MapLook", "camera not handed back after a turn: $e")
-        }
+        turnCamera?.drop()
     }
 
     // ---- how often the map draws --------------------------------------
 
-    // The SDK's camera, kept from the same search as [followViewport]:
+    // The SDK's camera, kept from the same search as [turnCamera]:
     // it knows when it is part-way between following and overview.
     private var followCamera: NavigationCamera? = null
     private var stillFixes = 0
@@ -1333,7 +1057,7 @@ class MapLook(private val context: Context, private val navigationView: Navigati
                         buildingView.highlightBuilding(it, buildings, highlightOptions)
                         // The lit building goes on top of everything
                         // there is, the house numbers included.
-                        raiseHouseNumbers(it)
+                        houseNumbers.raise(it)
                     }
                 }
                 // No footprint under the pin once it has had time to
@@ -1343,7 +1067,7 @@ class MapLook(private val context: Context, private val navigationView: Navigati
                 // driver is looking for. The number itself is always
                 // there, though: as a small badge on the building once
                 // it is lit, since the map's own number for it cannot be
-                // counted on (see [addHouseNumbers]).
+                // counted on (see [HouseNumbers]).
                 showDoorMarker(destination, ring = buildings.isEmpty() && attempt >= 4, tag = buildings.isEmpty())
             }
         }
@@ -1363,7 +1087,7 @@ class MapLook(private val context: Context, private val navigationView: Navigati
         if (ring) {
             polygons.create(
                 PolygonAnnotationOptions()
-                    .withPoints(listOf(circle(point, 15.0)))
+                    .withPoints(listOf(MapArt.circle(point, 15.0)))
                     .withFillColor(BUILDING_FILL)
                     .withFillOpacity(0.55)
                     .withFillOutlineColor(GREEN)
@@ -1375,326 +1099,19 @@ class MapLook(private val context: Context, private val navigationView: Navigati
             points.create(
                 PointAnnotationOptions()
                     .withPoint(point)
-                    .withIconImage(doorBitmap(label))
+                    .withIconImage(art.door(label))
                     .withIconAnchor(IconAnchor.BOTTOM)
             )
         } else if (label.isNotEmpty()) {
             // The building is lit: its number sits on it, small enough
             // to leave the building in view.
-            points.create(PointAnnotationOptions().withPoint(point).withIconImage(doorBadgeBitmap(label)))
+            points.create(PointAnnotationOptions().withPoint(point).withIconImage(art.doorBadge(label)))
         }
     }
 
-    private fun circle(center: Point, radius: Double): List<Point> {
-        val steps = 48
-        val latMetres = 111_320.0
-        val lngMetres = latMetres * cos(center.latitude() * PI / 180)
-        return (0..steps).map { step ->
-            val angle = step.toDouble() / steps * 2 * PI
-            Point.fromLngLat(
-                center.longitude() + radius * sin(angle) / lngMetres,
-                center.latitude() + radius * cos(angle) / latMetres,
-            )
-        }
-    }
+    private val houseNumbers = HouseNumbers()
 
-    // What the house-number layer on the map was built for.
-    private var houseNumbersKey: String? = null
-
-    /**
-     * House numbers on every building, from the street data the base
-     * style already carries but does not draw.
-     *
-     * Three things used to lose numbers:
-     *
-     * - The lit building is a layer the SDK adds on top of everything
-     *   when it finds the building, after this layer: the stop's own
-     *   number was under its fill. This layer is kept above it
-     *   ([raiseHouseNumbers]).
-     * - Numbers that touch are dropped by the map, and at the zoom the
-     *   door view starts at, with 15-point text, the houses of a terrace
-     *   were close enough for every other one to go. The text is smaller
-     *   further out and has less room kept round it.
-     * - Not every building has a number in the map's data at all.
-     *
-     * The last cannot be fixed from here, so the stop's own number does
-     * not rely on this layer: it is drawn by [showDoorMarker], and the
-     * map's number for the same house is left out so it is not there
-     * twice.
-     */
     private fun addHouseNumbers() {
-        mapView?.getMapboxMap()?.getStyle { style ->
-            if (!style.styleSourceExists("composite")) return@getStyle
-            val own = doorLabel?.trim().orEmpty()
-            val stop = doorPoint
-            val key = "$night|$own|${stop?.latitude()},${stop?.longitude()}"
-            if (style.styleLayerExists(HOUSE_NUMBER_LAYER)) {
-                if (key == houseNumbersKey) {
-                    raiseHouseNumbers(style)
-                    return@getStyle
-                }
-                style.removeStyleLayer(HOUSE_NUMBER_LAYER)
-            }
-            style.addLayer(
-                symbolLayer(HOUSE_NUMBER_LAYER, "composite") {
-                    sourceLayer("housenum_label")
-                    minZoom(16.0)
-                    textField(get { literal("house_num") })
-                    if (own.isNotEmpty() && stop != null) filter(notTheStopsNumber(own, stop))
-                    textSize(
-                        interpolate {
-                            linear()
-                            zoom()
-                            stop { literal(16.5); literal(12.0) }
-                            stop { literal(18.0); literal(16.0) }
-                        }
-                    )
-                    textPadding(1.0)
-                    textFont(listOf("DIN Pro Bold", "Arial Unicode MS Bold"))
-                    textColor(if (night) Color.WHITE else INK)
-                    textHaloColor(if (night) TIP else Color.WHITE)
-                    textHaloWidth(2.0)
-                }
-            )
-            houseNumbersKey = key
-            raiseHouseNumbers(style)
-        }
-    }
-
-    /**
-     * Every house number but the stop's own: the same number within
-     * [OWN_NUMBER_M] of the stop. Further off it is another house's (or
-     * the stop's pin is not on its house), and stays.
-     */
-    private fun notTheStopsNumber(number: String, stop: Point): Expression {
-        val dLat = OWN_NUMBER_M / 111_320.0
-        val dLng = OWN_NUMBER_M / (111_320.0 * cos(stop.latitude() * PI / 180))
-        val s = stop.latitude() - dLat
-        val n = stop.latitude() + dLat
-        val w = stop.longitude() - dLng
-        val e = stop.longitude() + dLng
-        val ring = JSONArray(listOf(listOf(w, s), listOf(e, s), listOf(e, n), listOf(w, n), listOf(w, s)).map { JSONArray(it) })
-        val polygon = JSONObject().put("type", "Polygon").put("coordinates", JSONArray().put(ring))
-        val filter = JSONArray()
-            .put("!")
-            .put(
-                JSONArray().put("all")
-                    .put(JSONArray().put("==").put(JSONArray().put("to-string").put(JSONArray().put("get").put("house_num"))).put(number))
-                    .put(JSONArray().put("within").put(polygon))
-            )
-        return Expression.fromRaw(filter.toString())
-    }
-
-    /** Puts the house numbers above the lit building, if it is above them. */
-    private fun raiseHouseNumbers(style: Style) {
-        val ids = style.styleLayers.map { it.id }
-        val lit = ids.indexOf(BUILDING_HIGHLIGHT_LAYER)
-        val numbers = ids.indexOf(HOUSE_NUMBER_LAYER)
-        if (lit < 0 || numbers < 0 || numbers > lit) return
-        style.moveStyleLayer(HOUSE_NUMBER_LAYER, LayerPosition(BUILDING_HIGHLIGHT_LAYER, null, null))
-    }
-
-    // ---- bitmaps ------------------------------------------------------
-
-    private fun dp(value: Float) = value * density
-
-    private fun puckBitmap(): Bitmap {
-        val size = dp(48f).toInt()
-        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        val c = size / 2f
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        paint.color = Color.argb(56, 43, 115, 72)
-        canvas.drawCircle(c, c, c, paint)
-        paint.color = Color.WHITE
-        canvas.drawCircle(c, c, dp(16f), paint)
-        paint.color = GREEN
-        canvas.drawCircle(c, c, dp(13f), paint)
-        paint.color = Color.WHITE
-        val arrow = Path().apply {
-            moveTo(c, c - dp(7.5f))
-            lineTo(c + dp(6f), c + dp(6.5f))
-            lineTo(c, c + dp(3.5f))
-            lineTo(c - dp(6f), c + dp(6.5f))
-            close()
-        }
-        canvas.drawPath(arrow, paint)
-        return bitmap
-    }
-
-    private fun pinBitmap(label: String, current: Boolean): Bitmap {
-        val diameter = dp(if (current) 44f else 32f)
-        val halo = if (current) dp(6f) else 0f
-        val size = (diameter + halo * 2 + dp(4f)).toInt()
-        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        val c = size / 2f
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        if (current) {
-            paint.color = Color.argb(115, 43, 115, 72)
-            canvas.drawCircle(c, c, diameter / 2 + halo, paint)
-        }
-        paint.color = INK
-        canvas.drawCircle(c, c, diameter / 2, paint)
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = dp(2.5f)
-        paint.color = Color.WHITE
-        canvas.drawCircle(c, c, diameter / 2 - dp(1.25f), paint)
-        paint.style = Paint.Style.FILL
-        paint.typeface = Typeface.DEFAULT_BOLD
-        paint.textSize = dp(if (current) 19f else 15f)
-        paint.textAlign = Paint.Align.CENTER
-        canvas.drawText(label, c, c - (paint.descent() + paint.ascent()) / 2, paint)
-        return bitmap
-    }
-
-    /** The other driver: a blue disc with a person, and a tag saying who. */
-    private fun partnerBitmap(tag: String): Bitmap {
-        val disc = dp(32f)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        paint.typeface = Typeface.DEFAULT_BOLD
-        paint.textSize = dp(14f)
-        paint.textAlign = Paint.Align.CENTER
-        val tagWidth = if (tag.isEmpty()) 0f else paint.measureText(tag) + dp(16f)
-        val tagHeight = if (tag.isEmpty()) 0f else dp(26f)
-        val width = max(disc + dp(4f), tagWidth + dp(4f))
-        val height = disc + dp(4f) + if (tag.isEmpty()) 0f else tagHeight + dp(6f)
-        val bitmap = Bitmap.createBitmap(width.toInt(), height.toInt(), Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        val cx = width / 2
-        val cy = disc / 2 + dp(2f)
-        paint.color = ROUTE
-        canvas.drawCircle(cx, cy, disc / 2, paint)
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = dp(2.5f)
-        paint.color = Color.WHITE
-        canvas.drawCircle(cx, cy, disc / 2 - dp(1.25f), paint)
-        paint.style = Paint.Style.FILL
-        canvas.drawCircle(cx, cy - dp(4.5f), dp(4.5f), paint)
-        canvas.drawRoundRect(
-            RectF(cx - dp(8f), cy + dp(1.5f), cx + dp(8f), cy + dp(10f)),
-            dp(7f), dp(7f), paint,
-        )
-        if (tag.isNotEmpty()) {
-            val rect = RectF(cx - tagWidth / 2, disc + dp(8f), cx + tagWidth / 2, disc + dp(8f) + tagHeight)
-            canvas.drawRoundRect(rect, dp(8f), dp(8f), paint)
-            paint.color = INK
-            canvas.drawText(tag, rect.centerX(), rect.centerY() - (paint.descent() + paint.ascent()) / 2, paint)
-        }
-        return bitmap
-    }
-
-    /** A rounded tag in [fill] with white text; [pointer] adds a tail pointing down. */
-    private fun tagBitmap(text: String, fill: Int, pointer: Boolean): Bitmap {
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        paint.typeface = Typeface.DEFAULT_BOLD
-        paint.textSize = dp(if (pointer) 14f else 16f)
-        paint.textAlign = Paint.Align.CENTER
-        val width = paint.measureText(text) + dp(24f)
-        val height = dp(if (pointer) 31f else 36f)
-        val tail = if (pointer) dp(9f) else 0f
-        val bitmap = Bitmap.createBitmap(
-            (width + dp(4f)).toInt(),
-            (height + tail + dp(4f)).toInt(),
-            Bitmap.Config.ARGB_8888,
-        )
-        val canvas = Canvas(bitmap)
-        val rect = RectF(dp(2f), dp(2f), dp(2f) + width, dp(2f) + height)
-        paint.color = fill
-        canvas.drawRoundRect(rect, dp(if (pointer) 9f else 12f), dp(if (pointer) 9f else 12f), paint)
-        if (pointer) {
-            canvas.drawPath(
-                Path().apply {
-                    moveTo(rect.centerX() - dp(8f), rect.bottom - 1)
-                    lineTo(rect.centerX(), rect.bottom + tail)
-                    lineTo(rect.centerX() + dp(8f), rect.bottom - 1)
-                    close()
-                },
-                paint,
-            )
-        }
-        paint.color = Color.WHITE
-        canvas.drawText(text, rect.centerX(), rect.centerY() - (paint.descent() + paint.ascent()) / 2, paint)
-        return bitmap
-    }
-
-    /** A signal head: dark, white-edged, red over amber over green. */
-    private fun trafficLightBitmap(): Bitmap {
-        val width = dp(17f)
-        val height = dp(38f)
-        val bitmap = Bitmap.createBitmap((width + dp(4f)).toInt(), (height + dp(4f)).toInt(), Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        val rect = RectF(dp(2f), dp(2f), dp(2f) + width, dp(2f) + height)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        paint.color = TIP
-        canvas.drawRoundRect(rect, dp(6f), dp(6f), paint)
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = dp(2f)
-        paint.color = Color.WHITE
-        canvas.drawRoundRect(rect, dp(6f), dp(6f), paint)
-        paint.style = Paint.Style.FILL
-        val lamps = listOf("#E5483A", "#F0A91B", "#3BB273")
-        for ((index, lamp) in lamps.withIndex()) {
-            paint.color = Color.parseColor(lamp)
-            canvas.drawCircle(rect.centerX(), rect.top + dp(9f) + index * dp(10f), dp(3.8f), paint)
-        }
-        return bitmap
-    }
-
-    /**
-     * The stop's house number on the lit building: a small green pill
-     * with a white edge, the same on the day and the night map.
-     */
-    private fun doorBadgeBitmap(label: String): Bitmap {
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        paint.typeface = Typeface.DEFAULT_BOLD
-        paint.textSize = dp(16f)
-        paint.textAlign = Paint.Align.CENTER
-        val width = max(dp(34f), paint.measureText(label) + dp(16f))
-        val height = dp(26f)
-        val bitmap = Bitmap.createBitmap((width + dp(6f)).toInt(), (height + dp(6f)).toInt(), Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        val rect = RectF(dp(3f), dp(3f), dp(3f) + width, dp(3f) + height)
-        paint.color = GREEN
-        canvas.drawRoundRect(rect, height / 2, height / 2, paint)
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = dp(2f)
-        paint.color = Color.WHITE
-        canvas.drawRoundRect(rect, height / 2, height / 2, paint)
-        paint.style = Paint.Style.FILL
-        canvas.drawText(label, rect.centerX(), rect.centerY() - (paint.descent() + paint.ascent()) / 2, paint)
-        return bitmap
-    }
-
-    /** A green callout with the house number, pointing down at the stop. */
-    private fun doorBitmap(label: String): Bitmap {
-        val text = label.ifEmpty { "Stop" }
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        paint.typeface = Typeface.DEFAULT_BOLD
-        paint.textSize = dp(20f)
-        paint.textAlign = Paint.Align.CENTER
-        val textWidth = paint.measureText(text)
-        val bubbleWidth = max(dp(52f), textWidth + dp(24f))
-        val bubbleHeight = dp(40f)
-        val pointer = dp(9f)
-        val bitmap = Bitmap.createBitmap(
-            (bubbleWidth + dp(4f)).toInt(),
-            (bubbleHeight + pointer + dp(4f)).toInt(),
-            Bitmap.Config.ARGB_8888,
-        )
-        val canvas = Canvas(bitmap)
-        val rect = RectF(dp(2f), dp(2f), dp(2f) + bubbleWidth, dp(2f) + bubbleHeight)
-        paint.color = GREEN
-        canvas.drawRoundRect(rect, dp(12f), dp(12f), paint)
-        val tip = Path().apply {
-            moveTo(rect.centerX() - pointer, rect.bottom - 1)
-            lineTo(rect.centerX(), rect.bottom + pointer)
-            lineTo(rect.centerX() + pointer, rect.bottom - 1)
-            close()
-        }
-        canvas.drawPath(tip, paint)
-        paint.color = Color.WHITE
-        canvas.drawText(text, rect.centerX(), rect.centerY() - (paint.descent() + paint.ascent()) / 2, paint)
-        return bitmap
+        mapView?.getMapboxMap()?.getStyle { houseNumbers.draw(it, night, doorLabel?.trim().orEmpty(), doorPoint) }
     }
 }

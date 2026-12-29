@@ -1413,43 +1413,7 @@ open class TurnByTurn(
      * once past it. What counts as a turn, and when, is in [TurnView].
      */
     private fun frameTurn(progress: RouteProgress) {
-        val leg = progress.currentLegProgress
-        val step = leg?.currentStepProgress
-        val turn = leg?.upcomingStep?.maneuver()
-        // Off the route there is no turn to trust.
-        val guiding = !this.offRoute && !this.rerouting
-        val choice = guiding && TurnView.needsChoice(turn?.type(), turn?.modifier())
-        val ahead = ArrayList<Point>()
-        if (choice && step != null) {
-            // The road from the driver to the turn, and the first
-            // stretch after it.
-            val points = step.stepPoints.orEmpty()
-            if (points.size >= 2) {
-                val line = LineString.fromLngLats(points)
-                val length = TurfMeasurement.length(line, TurfConstants.UNIT_METERS)
-                val driven = step.distanceTraveled.toDouble().coerceIn(0.0, length)
-                ahead.addAll(
-                    TurfMisc.lineSliceAlong(line, driven, length, TurfConstants.UNIT_METERS).coordinates()
-                )
-            }
-            val after = progress.upcomingStepPoints.orEmpty()
-            if (after.size >= 2) {
-                ahead.addAll(
-                    TurfMisc.lineSliceAlong(
-                        LineString.fromLngLats(after), 0.0, TurnView.FRAME_AFTER_METRES, TurfConstants.UNIT_METERS,
-                    ).coordinates()
-                )
-            }
-        }
-        this.mapLook.frameTurn(
-            stepKey = (leg?.legIndex ?: 0) * 10_000 + (step?.stepIndex ?: 0),
-            needsChoice = choice,
-            distanceToTurn = step?.distanceRemaining?.toDouble(),
-            distanceIntoStep = if (guiding) step?.distanceTraveled?.toDouble() ?: Double.POSITIVE_INFINITY
-            else Double.POSITIVE_INFINITY,
-            location = this.lastLocation,
-            ahead = ahead,
-        )
+        this.mapLook.frameTurn(TurnRoad.of(progress, !this.offRoute && !this.rerouting), this.lastLocation)
     }
 
     /** Where the route in use passes a traffic light. */
