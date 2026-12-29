@@ -8,6 +8,7 @@ import android.os.Build
 import com.eopeter.fluttermapboxnavigation.activity.NavigationLauncher
 import com.eopeter.fluttermapboxnavigation.factory.EmbeddedNavigationViewFactory
 import com.eopeter.fluttermapboxnavigation.models.Waypoint
+import com.eopeter.fluttermapboxnavigation.trip.TripChannel
 import com.mapbox.api.directions.v5.DirectionsCriteria
 import com.mapbox.api.directions.v5.models.DirectionsRoute
 import io.flutter.embedding.engine.plugins.FlutterPlugin
@@ -27,6 +28,7 @@ class FlutterMapboxNavigationPlugin : FlutterPlugin, MethodCallHandler,
 
     private lateinit var channel: MethodChannel
     private lateinit var progressEventChannel: EventChannel
+    private var tripChannel: TripChannel? = null
     private var currentActivity: Activity? = null
     private lateinit var currentContext: Context
 
@@ -41,7 +43,7 @@ class FlutterMapboxNavigationPlugin : FlutterPlugin, MethodCallHandler,
         platformViewRegistry = binding.platformViewRegistry
         binaryMessenger = messenger
 
-
+        tripChannel = TripChannel(binding.applicationContext, messenger)
     }
 
     companion object {
@@ -258,6 +260,8 @@ class FlutterMapboxNavigationPlugin : FlutterPlugin, MethodCallHandler,
         currentActivity = null
         channel.setMethodCallHandler(null)
         progressEventChannel.setStreamHandler(null)
+        tripChannel?.close()
+        tripChannel = null
     }
 
     override fun onDetachedFromActivity() {

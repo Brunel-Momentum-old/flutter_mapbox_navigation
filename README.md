@@ -206,7 +206,7 @@ class MainActivity: FlutterFragmentActivity() {
     _controller.startNavigation();
 ```
 
-#### A Trip That Outlives the Page (iOS)
+#### A Trip That Outlives the Page
 
 `startNavigation` on a view starts a trip that ends with that view. `MapBoxTrip` starts one that belongs to the app: it runs with no view and with the phone locked, and any view can show it and leave it again.
 
@@ -217,7 +217,9 @@ await _controller.detachFromTrip(); // or just close the page
 await MapBoxTrip.instance.end();
 ```
 
-There is only ever one trip: whichever kind starts later ends the one before. Native code reaches the same trip through `TripSession.shared`. On Android `isSupported()` is false and `start` throws `unsupported`.
+There is only ever one trip: whichever kind starts later ends the one before. Native code reaches the same trip through `TripSession.shared` (iOS) or `TripSession` (Android). Elsewhere `isSupported()` is false and `start` throws `unsupported`.
+
+On Android the trip runs in the navigation SDK's foreground service. The system only lets one start while the app is open or a car is connected to it; a trip started otherwise runs without one, for as long as the system leaves the app running. The host declares `FOREGROUND_SERVICE` and `FOREGROUND_SERVICE_LOCATION`.
 
 ### Additional IOS Configuration
 Add the following to your `info.plist` file

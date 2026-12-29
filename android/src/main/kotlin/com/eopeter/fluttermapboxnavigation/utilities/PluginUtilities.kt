@@ -62,17 +62,19 @@ class PluginUtilities {
         }
 
         fun sendEvent(sink: EventChannel.EventSink?, event: MapBoxEvents, data: String = "") {
-            if (sink == null) return
+            sink?.success(encode(event, data))
+        }
+
+        fun encode(event: MapBoxEvents, data: String = ""): String {
             // Always emit valid JSON: raw-JSON events with no payload used to
             // produce `"data": }` (USER_OFF_ROUTE sends none), and string
             // payloads were not escaped (a quote in an instruction broke it).
             val isRawJson = MapBoxEvents.MILESTONE_EVENT == event || event == MapBoxEvents.USER_OFF_ROUTE || event == MapBoxEvents.ROUTE_BUILT || event == MapBoxEvents.ON_MAP_TAP || event == MapBoxEvents.NAV_STATE
             val dataJson = if (isRawJson) data.ifBlank { "{}" } else JSONObject.quote(data)
-            val jsonString = "{" +
+            return "{" +
                     "  \"eventType\": \"${event.value}\"," +
                     "  \"data\": $dataJson" +
                     "}"
-            sink.success(jsonString)
         }
 
         fun getListOfStringById(key: String, call: MethodCall): ArrayList<String> {

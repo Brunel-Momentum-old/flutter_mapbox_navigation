@@ -26,8 +26,11 @@ import com.mapbox.navigation.ui.app.internal.SharedApp
 import com.mapbox.navigation.ui.app.internal.audioguidance.AudioAction
 import com.mapbox.navigation.ui.app.internal.camera.CameraAction
 import com.mapbox.navigation.ui.app.internal.camera.TargetCameraMode
-import org.json.JSONArray
-import org.json.JSONObject
+import com.mapbox.navigation.ui.app.internal.navigation.NavigationState
+import com.mapbox.navigation.ui.app.internal.navigation.NavigationStateAction
+import com.eopeter.fluttermapboxnavigation.trip.DEFAULT_FASTER_ROUTE_MIN_SAVING_S
+import com.eopeter.fluttermapboxnavigation.trip.TripGuidance
+import com.eopeter.fluttermapboxnavigation.trip.TripSession
 import com.mapbox.maps.Style
 import com.mapbox.api.directions.v5.DirectionsCriteria
 import com.mapbox.api.directions.v5.models.RouteLeg
@@ -59,10 +62,10 @@ import java.util.*
 import kotlin.math.roundToInt
 import kotlin.math.hypot
 import kotlin.math.abs
+import kotlin.properties.ReadWriteProperty
+import kotlin.reflect.KMutableProperty1
+import kotlin.reflect.KProperty
 import com.mapbox.maps.MapView
-
-/** How much faster an alternative has to be before it is offered. */
-private const val DEFAULT_FASTER_ROUTE_MIN_SAVING_S = 120.0
 
 /** Map kept clear between the host's sheet and the centre of the puck. */
 private const val PUCK_CLEARANCE_DP = 72f
@@ -164,6 +167,15 @@ open class TurnByTurn(
     }
 
     open fun initNavigation() {
+        // Setting the navigator up makes a new one, and would end the
+        // shared trip on the one there is.
+        if (TripSession.holdsNavigator) {
+            this.setUpAfterHold = TripSession.holds - 1
+            this.locationEngine = MapboxNavigationApp.current()?.navigationOptions?.locationEngine as? SteadyLocationEngine
+            this.registerObservers()
+            return
+        }
+        this.setUpAfterHold = TripSession.holds
         val engine = SteadyLocationEngine(LocationEngineProvider.getBestLocationEngine(this.context))
         this.locationEngine = engine
         val navigationOptions = NavigationOptions.Builder(this.context)
@@ -216,6 +228,7 @@ open class TurnByTurn(
             "setMuted" -> {
                 val muted = methodCall.argument<Boolean>("muted") ?: false
                 SharedApp.store.dispatch(if (muted) AudioAction.Mute else AudioAction.Unmute)
+                TripSession.noteMuted(muted)
                 result.success(true)
             }
             "showOverview" -> {
@@ -314,17 +327,35 @@ open class TurnByTurn(
             "setTravelMode" -> {
                 this.setTravelMode(methodCall.argument<Boolean>("walking") ?: false, result)
             }
+            "attachToTrip" -> {
+                // Between two trips it is on its way to the next.
+                result.success(if (TripSession.isGuiding) this.joinTrip() else TripSession.isMovingOver(this))
+            }
+            "detachFromTrip" -> {
+                val attached = this.attachedToTrip || TripSession.isMovingOver(this)
+                TripSession.stayBehind(this)
+                this.leaveTrip()
+                result.success(attached)
+            }
             else -> result.notImplemented()
         }
     }
 
     private fun buildRoute(methodCall: MethodCall, result: MethodChannel.Result) {
-        this.isNavigationCanceled = false
-        this.offRoute = false
-        this.rerouting = false
-        this.arrived = false
-        this.lastProgress = null
-        this.declinedAlternativeIds.clear()
+        // The shared trip on this view goes on until guidance along the
+        // new route begins, and what is known about it with it.
+        if (!this.attachedToTrip) {
+            this.isNavigationCanceled = false
+            this.offRoute = false
+            this.rerouting = false
+            this.arrived = false
+            this.lastProgress = null
+            this.declinedAlternativeIds.clear()
+        }
+        if (this.routeLeftHidden) {
+            this.routeLeftHidden = false
+            this.mapLook.setRouteLook("normal", null)
+        }
         this.mapLook.leaveDoorView()
 
         val arguments = methodCall.arguments as? Map<*, *>
@@ -382,9 +413,12 @@ open class TurnByTurn(
                         MapBoxEvents.ROUTE_BUILT,
                         Gson().toJson(routes.map { it.directionsRoute.toJson() })
                     )
-                    this@TurnByTurn.binding.navigationView.api.routeReplayEnabled(
-                        this@TurnByTurn.simulateRoute
-                    )
+                    // It changes where the navigator's positions come from.
+                    if (!TripSession.holdsNavigator) {
+                        this@TurnByTurn.binding.navigationView.api.routeReplayEnabled(
+                            this@TurnByTurn.simulateRoute
+                        )
+                    }
                     this@TurnByTurn.binding.navigationView.api.startRoutePreview(routes)
                     this@TurnByTurn.binding.navigationView.customizeViewBinders {
                         this.infoPanelEndNavigationButtonBinder =
@@ -412,7 +446,7 @@ open class TurnByTurn(
     private fun clearRoute(methodCall: MethodCall, result: MethodChannel.Result) {
         this.currentRoutes = null
         val navigation = MapboxNavigationApp.current()
-        navigation?.stopTripSession()
+        if (!TripSession.isGuiding) navigation?.stopTripSession()
         this.sendEvent(MapBoxEvents.NAVIGATION_CANCELLED)
         result.success(true)
     }
@@ -437,6 +471,11 @@ open class TurnByTurn(
     }
 
     private fun finishNavigation(methodCall: MethodCall, result: MethodChannel.Result) {
+        if (this.attachedToTrip || TripSession.isMovingOver(this)) {
+            TripSession.end()
+            result.success(true)
+            return
+        }
         this.finishNavigation()
 
         if (this.currentRoutes != null) {
@@ -452,6 +491,13 @@ open class TurnByTurn(
             this.sendEvent(MapBoxEvents.NAVIGATION_CANCELLED)
             return
         }
+        val routes = this.currentRoutes!!
+        TripSession.pageWillStartTrip(this)
+        this.ensureOwnNavigator()
+        // Leaving the shared trip forgets these with it.
+        this.currentRoutes = routes
+        this.ownRouteIds.addAll(routes.map { it.id })
+        this.isNavigationCanceled = false
         // Whatever route the shared navigation object still holds from a
         // trip before this one is not this trip's to report on.
         val mine = this.currentRoutes!!.map { it.id }.toSet()
@@ -472,17 +518,34 @@ open class TurnByTurn(
         this.mapLook.dropTurnView()
         this.binding.navigationView.api.startActiveGuidance(this.currentRoutes!!)
         this.sendEvent(MapBoxEvents.NAVIGATION_RUNNING)
+        TripSession.pageDidStartTrip(this)
+    }
+
+    /**
+     * A shared trip leaves the navigator stopped, or never let this view
+     * set its own up. A trip of this view's own starts on a fresh one, as
+     * on a page just opened.
+     */
+    private fun ensureOwnNavigator() {
+        if (this.setUpAfterHold == TripSession.holds) return
+        this.unregisterObservers()
+        this.initNavigation()
+        this.binding.navigationView.api.routeReplayEnabled(this.simulateRoute)
     }
 
     private fun finishNavigation(isOffRouted: Boolean = false) {
-        // Null-safe: finishing before Drop-In initialised used to NPE.
-        MapboxNavigationApp.current()?.stopTripSession()
-        // The navigation object is shared and outlives this view. Left
-        // with this trip's route, it handed the next trip's view this
-        // trip's progress until that one's own route was in.
-        MapboxNavigationApp.current()?.setNavigationRoutes(emptyList())
-        // No route, no progress to say the tunnel has ended.
-        this.locationEngine?.inTunnel = false
+        TripSession.pageTripFinished(this)
+        // The shared trip's navigator is not this view's to stop.
+        if (!TripSession.isGuiding) {
+            // Null-safe: finishing before Drop-In initialised used to NPE.
+            MapboxNavigationApp.current()?.stopTripSession()
+            // The navigation object is shared and outlives this view. Left
+            // with this trip's route, it handed the next trip's view this
+            // trip's progress until that one's own route was in.
+            MapboxNavigationApp.current()?.setNavigationRoutes(emptyList())
+            // No route, no progress to say the tunnel has ended.
+            this.locationEngine?.inTunnel = false
+        }
         // Nor any to say the turn the camera was looking down on is past,
         // or to take the traffic tag off a route that is no longer there.
         this.mapLook.dropTurnView()
@@ -506,7 +569,7 @@ open class TurnByTurn(
         val first = routes.firstOrNull() ?: return
         val replacesOwn = update.reason != RoutesExtra.ROUTES_UPDATE_REASON_NEW &&
             this.activeRoutes.firstOrNull()?.id in this.ownRouteIds
-        if (replacesOwn || first.id in this.ownRouteIds) {
+        if (replacesOwn || this.attachedToTrip || first.id in this.ownRouteIds) {
             routes.forEach { this.ownRouteIds.add(it.id) }
         }
     }
@@ -523,7 +586,13 @@ open class TurnByTurn(
      * That one is not this view's to stop.
      */
     protected fun finishTripLeftRunning() {
+        TripSession.stayBehind(this)
+        if (this.attachedToTrip) {
+            this.leaveTrip()
+            return
+        }
         if (!this.guidanceStarted) return
+        TripSession.pageTripFinished(this)
         this.guidanceStarted = false
         this.isNavigationCanceled = true
         try {
@@ -536,6 +605,85 @@ open class TurnByTurn(
         } catch (e: java.lang.Exception) {
             Log.w("TurnByTurn", "trip of a disposed view not ended: $e")
         }
+    }
+
+    // The shared trip: see TripSession.
+
+    /** Shows the shared trip here. */
+    internal fun joinTrip(): Boolean {
+        if (this.attachedToTrip) return true
+        val attachment = TripSession.attachPage(this) ?: return false
+        this.attachedToTrip = true
+        this.ownGuidance = TripGuidance().also { it.fasterRouteMinimumSaving = this.fasterRouteMinSavingS }
+        this.guidance = attachment.guidance
+        this.navigationMode = attachment.request.profile
+        this.navigationVoiceUnits =
+            if (attachment.request.metric) DirectionsCriteria.METRIC else DirectionsCriteria.IMPERIAL
+        this.navigationLanguage = attachment.request.language
+        this.alternatives = attachment.request.alternatives
+        this.leftoverRouteIds = emptySet()
+        this.ownRouteIds.clear()
+        this.ownRouteIds.addAll(this.activeRoutes.map { it.id })
+        this.currentRoutes = this.activeRoutes
+        this.isNavigationCanceled = false
+        this.guidanceStarted = true
+        this.routeLeftHidden = false
+        this.mapLook.setRouteLook("normal", null)
+        this.mapLook.setDestinationPin(null, null)
+        this.clearTrafficTag()
+        this.mapLook.resetPace()
+        this.mapLook.dropTurnView()
+        this.mapLook.setTrafficLights(this.trafficLightsOn(this.activeRoutes.firstOrNull()))
+        // Only the screen's state: setting the routes again would send
+        // the trip back to its first leg.
+        SharedApp.store.dispatch(NavigationStateAction.Update(NavigationState.ActiveNavigation))
+        this.sendEvent(MapBoxEvents.NAVIGATION_RUNNING)
+        // The next tick can be a while off with the car parked.
+        this.binding.root.post {
+            if (!this.attachedToTrip) return@post
+            this.lastLocation?.let { this.mapLook.onLocation(it) }
+            this.emitNavState()
+        }
+        return true
+    }
+
+    /** Takes the shared trip off this view and leaves it running. */
+    internal fun leaveTrip() {
+        if (!this.attachedToTrip) return
+        this.attachedToTrip = false
+        TripSession.pageLeft(this)
+        this.guidance = this.ownGuidance.also { it.lastLocation = this.lastLocation }
+        this.guidanceStarted = false
+        this.isNavigationCanceled = true
+        this.currentRoutes = null
+        this.ownRouteIds.clear()
+        this.mapLook.leaveDoorView()
+        this.mapLook.dropTurnView()
+        this.clearTrafficTag()
+        this.mapLook.setDestinationPin(null, null)
+        this.mapLook.setTurnTag(null, null)
+        this.mapLook.setAlternativeTags(emptyList())
+        this.showFasterRouteOnMap(null)
+        this.mapLook.setTrafficLights(emptyList())
+        // The navigator still has the route, and Drop-In draws it.
+        this.mapLook.setRouteLook("left", null)
+        this.routeLeftHidden = true
+        SharedApp.store.dispatch(NavigationStateAction.Update(NavigationState.FreeDrive))
+    }
+
+    /** The shared trip ended, from here or anywhere else. */
+    internal fun sharedTripEnded() {
+        if (!this.attachedToTrip) return
+        this.sendEvent(MapBoxEvents.NAVIGATION_FINISHED)
+        this.leaveTrip()
+    }
+
+    /** It was moving over to the next shared trip, and none came. */
+    internal fun nextTripNeverCame() = this.sendEvent(MapBoxEvents.NAVIGATION_FINISHED)
+
+    /** Another trip starts, and this view's own ends with it. */
+    internal fun tripTakenOver() {
+        if (this.guidanceStarted && !this.attachedToTrip) this.finishNavigation()
     }
 
     private fun setOptions(arguments: Map<*, *>) {
@@ -699,7 +847,6 @@ open class TurnByTurn(
     /// Where this view's events go: the listener on its own channel.
     private var eventSink: EventChannel.EventSink? = null
     private var eventRelay: EventRelay? = null
-    private var lastLocation: Location? = null
 
     /// The location engine the navigator was set up with, kept so it can
     /// be told when the route has the driver in a tunnel.
@@ -748,34 +895,52 @@ open class TurnByTurn(
 
     /// Set once this view has started guidance on a route of its own.
     private var guidanceStarted = false
+
+    /// The shared trip left this view with its line hidden.
+    private var routeLeftHidden = false
     private var leftoverRouteIds: Set<String> = emptySet()
 
     /// Every route that is this view's: the ones it asked for, and the
     /// ones re-routing and alternatives have brought into its trip since.
     private val ownRouteIds = mutableSetOf<String>()
 
-    // State behind the nav_state event.
-    private var lastProgress: RouteProgress? = null
-    private var activeRoutes: List<NavigationRoute> = emptyList()
-    private var offRoute = false
+    /// What is known about the trip on this view: its own, or the shared
+    /// one while attached to it.
+    private var guidance = TripGuidance()
+    private var ownGuidance = TripGuidance()
+    private var lastLocation by guided(TripGuidance::lastLocation)
+    private var lastProgress by guided(TripGuidance::lastProgress)
+    private var activeRoutes by guided(TripGuidance::activeRoutes)
+    private var offRoute by guided(TripGuidance::offRoute)
+    private var rerouting by guided(TripGuidance::rerouting)
+    private var arrived by guided(TripGuidance::arrived)
+    private var fasterRouteMinSavingS by guided(TripGuidance::fasterRouteMinimumSaving)
+    private val declinedAlternativeIds get() = this.guidance.declinedAlternatives
+    private val fasterRouteSaving get() = this.guidance.fasterRouteSaving
 
-    /// When the phone last reported a position, on the uptime clock.
-    private var lastRawFixAtMs: Long? = null
+    private fun <T> guided(field: KMutableProperty1<TripGuidance, T>) =
+        object : ReadWriteProperty<TurnByTurn, T> {
+            override fun getValue(thisRef: TurnByTurn, property: KProperty<*>): T = field.get(thisRef.guidance)
+            override fun setValue(thisRef: TurnByTurn, property: KProperty<*>, value: T) =
+                field.set(thisRef.guidance, value)
+        }
+
+    /// This view shows the shared trip.
+    private var attachedToTrip = false
+
+    /// The shared trip runs and is not on this view: what the navigator
+    /// says is not for it.
+    private val notMine get() = TripSession.isGuiding && !this.attachedToTrip
+
+    /// Which hold of the shared trip on the navigator this view set its
+    /// own up after; see [ensureOwnNavigator].
+    private var setUpAfterHold = 0
 
     /// The speed in the last fix handed to the navigator, in metres a
     /// second. The navigator's own can lag it by a fix or two.
     private var lastRawSpeed = 0f
-    private var rerouting = false
-    private var arrived = false
-    private var speedLimitKmph: Int? = null
     private var cameraState: String? = null
     private var hostPadding: EdgeInsets? = null
-    private val declinedAlternativeIds = mutableSetOf<String>()
-    private var fasterRouteSaving: Double? = null
-
-    /// How much faster an alternative has to be before it is offered.
-    /// The host may change it (`setFasterRouteMinimumSaving`).
-    private var fasterRouteMinSavingS = DEFAULT_FASTER_ROUTE_MIN_SAVING_S
     private var fasterRouteOnMap: String? = null
 
     /// Where each other way's tag sits, by route id, for a tap
@@ -801,7 +966,7 @@ open class TurnByTurn(
     private val locationObserver = object : LocationObserver {
         override fun onNewLocationMatcherResult(locationMatcherResult: LocationMatcherResult) {
             this@TurnByTurn.lastLocation = locationMatcherResult.enhancedLocation
-            this@TurnByTurn.speedLimitKmph = locationMatcherResult.speedLimit?.speedKmph
+            this@TurnByTurn.guidance.speedLimitKmph = locationMatcherResult.speedLimit?.speedKmph
             this@TurnByTurn.mapLook.onLocation(locationMatcherResult.enhancedLocation)
             // Last, once everything this fix moves on the map is moving.
             this@TurnByTurn.mapLook.paceMap(
@@ -818,19 +983,22 @@ open class TurnByTurn(
             // A fix the location engine made up to hold a lost driver in
             // place is not the phone speaking.
             if (rawLocation.extras?.getBoolean(SteadyLocationEngine.MADE_UP) == true) return
-            this@TurnByTurn.lastRawFixAtMs = SystemClock.elapsedRealtime()
+            this@TurnByTurn.guidance.lastRawFixAtMs = SystemClock.elapsedRealtime()
         }
     }
 
     private val bannerInstructionObserver = BannerInstructionsObserver { bannerInstructions ->
+        if (this.notMine) return@BannerInstructionsObserver
         this.sendEvent(MapBoxEvents.BANNER_INSTRUCTION, bannerInstructions.primary().text())
     }
 
     private val voiceInstructionObserver = VoiceInstructionsObserver { voiceInstructions ->
+        if (this.notMine) return@VoiceInstructionsObserver
         this.sendEvent(MapBoxEvents.SPEECH_ANNOUNCEMENT, voiceInstructions.announcement().toString())
     }
 
     private val offRouteObserver = OffRouteObserver { offRoute ->
+        if (this.notMine) return@OffRouteObserver
         this.offRoute = offRoute
         if (offRoute) {
             this.sendEvent(MapBoxEvents.USER_OFF_ROUTE)
@@ -839,6 +1007,7 @@ open class TurnByTurn(
     }
 
     private val routesObserver = RoutesObserver { routeUpdateResult ->
+        if (this.notMine) return@RoutesObserver
         this.adoptRoutes(routeUpdateResult)
         this.activeRoutes = routeUpdateResult.navigationRoutes
         this.mapLook.setTrafficLights(this.trafficLightsOn(routeUpdateResult.navigationRoutes.firstOrNull()))
@@ -852,6 +1021,7 @@ open class TurnByTurn(
     }
 
     private val rerouteStateObserver = RerouteController.RerouteStateObserver { state ->
+        if (this.notMine) return@RerouteStateObserver
         this.rerouting = state is RerouteState.FetchingRoute
         if (state is RerouteState.Failed) {
             this.sendEvent(MapBoxEvents.FAILED_TO_REROUTE, state.message)
@@ -1065,6 +1235,7 @@ open class TurnByTurn(
         } ?: 0
         navigation.setNavigationRoutes(listOf(alternative) + routes.filter { it.id != routeId })
         this.sendEvent(MapBoxEvents.ROUTE_SWITCHED, "{\"secondsSaved\":$saved}")
+        if (this.attachedToTrip) TripSession.publish(MapBoxEvents.ROUTE_SWITCHED, "{\"secondsSaved\":$saved}")
         return true
     }
 
@@ -1302,26 +1473,7 @@ open class TurnByTurn(
         return TurfMisc.lineSliceAlong(line, travelled, length, TurfConstants.UNIT_METERS)
     }
 
-    /** The alternative worth offering right now, if any. */
-    private fun fasterAlternative(): NavigationRoute? {
-        val navigation = MapboxNavigationApp.current() ?: return null
-        val routes = this.activeRoutes
-        if (routes.size < 2) return null
-        val primaryDuration = routes.first().directionsRoute.duration()
-        var best: NavigationRoute? = null
-        var bestSaving = this.fasterRouteMinSavingS
-        for (route in routes.drop(1)) {
-            if (this.declinedAlternativeIds.contains(route.id)) continue
-            val metadata = navigation.getAlternativeMetadataFor(route) ?: continue
-            val saving = primaryDuration - metadata.infoFromStartOfPrimary.duration
-            if (saving >= bestSaving) {
-                best = route
-                bestSaving = saving
-            }
-        }
-        this.fasterRouteSaving = if (best == null) null else bestSaving
-        return best
-    }
+    private fun fasterAlternative(): NavigationRoute? = this.guidance.fasterAlternative()
 
     /**
      * On foot for the last stretch (founder, 2026-10-19): walking
@@ -1395,89 +1547,7 @@ open class TurnByTurn(
         if (this.isNavigationCanceled) return
         val progress = this.lastProgress ?: return
         val faster: NavigationRoute? = try {
-            val state = JSONObject()
-            state.put("distanceRemaining", progress.distanceRemaining.toDouble())
-            state.put("durationRemaining", progress.durationRemaining)
-            state.put(
-                "etaEpochMs",
-                System.currentTimeMillis() + (progress.durationRemaining * 1000).toLong()
-            )
-            state.put("offRoute", this.offRoute)
-            state.put("rerouting", this.rerouting)
-            // The navigator keeps ticking when fixes stop, so the host
-            // needs to be told how old the last real one is.
-            this.lastRawFixAtMs?.let {
-                state.put("fixAgeSeconds", (SystemClock.elapsedRealtime() - it) / 1000.0)
-            }
-            state.put("arrived", this.arrived)
-            // Not said when either half is unknown: 0 means "on the way to
-            // the destination", and the host acts on it.
-            val legCount = progress.navigationRoute.directionsRoute.legs()?.size
-            val legIndex = progress.currentLegProgress?.legIndex
-            if (legCount != null && legIndex != null) {
-                state.put("legsRemaining", maxOf(legCount - 1 - legIndex, 0))
-            }
-
-            progress.currentLegProgress?.currentStepProgress?.let {
-                state.put("distanceToManeuver", it.distanceRemaining.toDouble())
-            }
-
-            val banner = progress.bannerInstructions
-            if (banner != null) {
-                val maneuver = JSONObject()
-                banner.primary().type()?.let { maneuver.put("type", it) }
-                banner.primary().modifier()?.let { maneuver.put("modifier", it) }
-                maneuver.put("text", banner.primary().text())
-                banner.secondary()?.text()?.takeIf { it.isNotEmpty() }
-                    ?.let { maneuver.put("secondaryText", it) }
-                state.put("maneuver", maneuver)
-
-                val sub = banner.sub()
-                if (sub != null) {
-                    val lanes = JSONArray()
-                    for (component in sub.components() ?: emptyList()) {
-                        if (component.type() != "lane") continue
-                        val lane = JSONObject()
-                        lane.put("indications", JSONArray(component.directions() ?: emptyList<String>()))
-                        lane.put("valid", component.active() ?: false)
-                        component.activeDirection()?.let { lane.put("active", it) }
-                        lanes.put(lane)
-                    }
-                    if (lanes.length() > 0) {
-                        state.put("lanes", lanes)
-                    } else {
-                        val then = JSONObject()
-                        sub.type()?.let { then.put("type", it) }
-                        sub.modifier()?.let { then.put("modifier", it) }
-                        then.put("text", sub.text())
-                        state.put("then", then)
-                    }
-                }
-            }
-
-            this.speedLimitKmph?.let { kmph ->
-                val metric = this.navigationVoiceUnits != DirectionsCriteria.IMPERIAL
-                state.put(
-                    "speedLimit",
-                    if (metric) kmph else Math.round(kmph / 1.609344 / 5.0).toInt() * 5
-                )
-                state.put("speedLimitUnit", if (metric) "km/h" else "mph")
-            }
-
-            this.lastLocation?.let {
-                state.put("latitude", it.latitude)
-                state.put("longitude", it.longitude)
-                if (it.hasBearing()) state.put("bearing", it.bearing.toDouble())
-                if (it.hasSpeed()) state.put("speed", it.speed.toDouble())
-            }
-
-            val offered = if (!this.offRoute && !this.rerouting) this.fasterAlternative() else null
-            if (offered != null) {
-                this.fasterRouteSaving?.let {
-                    state.put("fasterRoute", JSONObject().put("savingSeconds", it))
-                }
-            }
-
+            val (state, offered) = this.guidance.navState(progress, this.navigationVoiceUnits != DirectionsCriteria.IMPERIAL)
             this.sendEvent(MapBoxEvents.NAV_STATE, state.toString())
             offered
         } catch (_: java.lang.Exception) {
@@ -1534,6 +1604,7 @@ open class TurnByTurn(
         // Whichever route the navigator is carrying the driver along,
         // the location engine has to know when it runs through a tunnel.
         this.locationEngine?.inTunnel = routeProgress.inTunnel
+        if (this.notMine) return@RouteProgressObserver
         // update flutter events
         if (!this.isNavigationCanceled && this.guidanceStarted &&
             routeProgress.navigationRoute.id !in this.leftoverRouteIds) {
@@ -1558,6 +1629,7 @@ open class TurnByTurn(
 
     private val arrivalObserver: ArrivalObserver = object : ArrivalObserver {
         override fun onFinalDestinationArrival(routeProgress: RouteProgress) {
+            if (this@TurnByTurn.notMine) return
             this@TurnByTurn.arrived = true
             this@TurnByTurn.sendEvent(MapBoxEvents.ON_ARRIVAL)
             this@TurnByTurn.emitNavState()

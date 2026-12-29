@@ -107,7 +107,7 @@ class MapBoxTripStatus {
 /// trip of their own that ends with them. There is only ever one trip:
 /// whichever starts later ends the one before.
 ///
-/// iOS only so far. Elsewhere [isSupported] is false, [status] is idle,
+/// iOS and Android. Elsewhere [isSupported] is false, [status] is idle,
 /// the streams stay silent and [start] throws `unsupported`.
 class MapBoxTrip {
   MapBoxTrip._();
@@ -220,7 +220,8 @@ class MapBoxTrip {
 
   Stream<Map<String, dynamic>> _listen() {
     // No channel to listen to there, which Flutter reports as an error.
-    if (defaultTargetPlatform != TargetPlatform.iOS) {
+    if (defaultTargetPlatform != TargetPlatform.iOS &&
+        defaultTargetPlatform != TargetPlatform.android) {
       return const Stream<Map<String, dynamic>>.empty().asBroadcastStream();
     }
     return _events
